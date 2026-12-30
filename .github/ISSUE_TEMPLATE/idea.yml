@@ -6,5 +6,5 @@ body:
     id: need
     attributes:
       label: What are you trying to do?
-      description: The need first; a solution is welcome too. English or French.
+      description: The need first; a solution is welcome too.
     validations: { required: true }

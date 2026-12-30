@@ -6,7 +6,7 @@
 
 **A small, fast window to read, compare and edit code.**
 
-[Download](https://github.com/Willydur/bloodcode/releases/latest) · [Contribute](CONTRIBUTING.md) · [Français](README.fr.md)
+[Download](https://github.com/Willydur/bloodcode/releases/latest) · [Contribute](CONTRIBUTING.md) · [Design](docs/design.md)
 
 </div>
 
@@ -21,7 +21,7 @@ Sometimes you only want to look at a project, see what changed and fix a line. B
 - **Edit** with undo, and a question before anything is lost.
 
 > [!NOTE]
-> Bloodcode is young, and Blood is in pre-alpha. The interface is in French for now; [translations are welcome](CONTRIBUTING.md).
+> Bloodcode is young, and Blood is in pre-alpha. Expect rough edges, and please [report them](https://github.com/Willydur/bloodcode/issues).
 
 ## Install
 

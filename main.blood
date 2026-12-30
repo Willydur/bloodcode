@@ -23,7 +23,7 @@ priv fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 priv fn choose_file() -> Option<str> needs { ui.desktop.Host } {
-    let opts = ui.desktop.OpenFileOptions { can_choose_directories: true, prompt: .Some("Ouvrir") }
+    let opts = ui.desktop.OpenFileOptions { can_choose_directories: true, prompt: .Some("Open") }
     let picked = ui.desktop.open_files(opts) catch { _ => return .None }
     if picked is .Some(p) { p.get_cloned(0) } else { .None }
 }
@@ -54,7 +54,7 @@ priv fn start_shell(cwd: str, rows: u64, cols: u64) -> ui.terminal.LocalSession 
     let program = std.sys.Env.var("SHELL") ?? "/bin/zsh"
     let home = std.sys.Env.var("HOME") ?? "/"
     let env: Vec<(str, str)> = [("TERM_PROGRAM", "Bloodcode")]
-    if std.sys.Env.var("LANG") is .None { env.push(("LANG", "fr_FR.UTF-8")) }
+    if std.sys.Env.var("LANG") is .None { env.push(("LANG", "en_US.UTF-8")) }
     ui.terminal.LocalSession.spawn_with_env(program, ["-l"], if cwd.is_empty() { home } else { cwd }, vt.GridSize.new(rows, cols), env)?
 }
 
@@ -139,7 +139,7 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
                     .TermStart { cwd, rows, cols } => try {
                         shells.push_linear(start_shell(cwd, rows, cols)?)
                         .Some(.TermStarted(shells[0].wait_handle().as_raw_fd() ?? -1))
-                    } catch { std.sys.IoError { kind, .. } => .Some(.TermFailed("Terminal impossible à ouvrir : ${explain(kind)}")) }
+                    } catch { std.sys.IoError { kind, .. } => .Some(.TermFailed("Could not open the terminal: ${explain(kind)}")) }
                     .TermResize { rows, cols } => {
                         if !shells.is_empty() { shells[0].resize(vt.GridSize.new(rows, cols), .None) catch { std.sys.IoError { .. } => {} } }
                         .None
@@ -198,7 +198,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let start: Option<str> = args.get_cloned(0)
         if start is .Some(p) {
-            if p == "--help" || p == "-h" { std.sys.Stdio.eprintln("bloodcode [dossier ou fichier]"); return 0 }
+            if p == "--help" || p == "-h" { std.sys.Stdio.eprintln("bloodcode [folder or file]"); return 0 }
         }
         let jobs = std.sync.Channel.unbounded<Job>()
         let roots = std.sync.Channel.unbounded<str>()

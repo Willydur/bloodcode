@@ -178,11 +178,11 @@ pub fn zoom(mut a: App, by: i64) {
     a.left = (a.left + a.view_w() / 2.0) * r - a.view_w() / 2.0
 }
 
-/// "1,5 Mo", as macOS counts it here: 1024 bytes in a Ko.
+/// "1.5 MB", with 1024 bytes in a KB.
 pub fn size_text(n: u64) -> str {
-    if n < 2 { return "$n octet" }
-    if n < 1024 { return "$n octets" }
-    let (unit, one): (str, u64) = if n < 1_048_576 { ("Ko", 1024) } else if n < 1_073_741_824 { ("Mo", 1_048_576) } else { ("Go", 1_073_741_824) }
+    if n == 1 { return "$n byte" }
+    if n < 1024 { return "$n bytes" }
+    let (unit, one): (str, u64) = if n < 1_048_576 { ("KB", 1024) } else if n < 1_073_741_824 { ("MB", 1_048_576) } else { ("GB", 1_073_741_824) }
     let tenths = (n * 10 + one / 2) / one
-    if tenths % 10 == 0 || tenths >= 1000 { "${tenths / 10} $unit" } else { "${tenths / 10},${tenths % 10} $unit" }
+    if tenths % 10 == 0 || tenths >= 1000 { "${tenths / 10} $unit" } else { "${tenths / 10}.${tenths % 10} $unit" }
 }

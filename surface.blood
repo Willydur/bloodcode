@@ -93,7 +93,7 @@ priv fn code_marks(mut v: ui.View<Msg>, a: App, f: File) {
                     if f.old is .Some(o) { if row.old < o.line_count() { paint_line(mut v, a, o.line(row.old), f.old_colors.spans(o, row.old), x0, y) } }
                 }
                 .Added | .Same => paint_line(mut v, a, f.buf.line(row.new), f.colors.spans(f.buf, row.new), x0, y)
-                .Gap(n) => put(mut v, "$n lignes identiques", a.gutter(), y, 400.0, LINE_H, a.sans(12.0), FAINT)
+                .Gap(n) => put(mut v, "$n unchanged lines", a.gutter(), y, 400.0, LINE_H, a.sans(12.0), FAINT)
             }
             continue
         }
@@ -218,7 +218,7 @@ priv fn title_bar(a: App, mut v: ui.View<Msg>) {
             }
             v.describe_click_label("Terminal")
         }
-        v.button_styled("open", "Ouvrir", st, .AskOpen)
+        v.button_styled("open", "Open", st, .AskOpen)
     }
 }
 
@@ -234,17 +234,17 @@ priv fn fold_button(a: App, mut v: ui.View<Msg>) {
         let sign = if a.fonts { if open { COLLAPSE_ALL } else { EXPAND_ALL } } else if open { "−" } else { "+" }
         label(mut v, "i", sign, if a.fonts { icon_font(15.0) } else { a.sans(15.0) }, MUTED)
     }
-    v.describe_click_label(if open { "Tout replier" } else { "Tout déplier" })
+    v.describe_click_label(if open { "Collapse all" } else { "Expand all" })
 }
 
 priv fn side(a: App, mut v: ui.View<Msg>) {
     v.col("tree", ui.Box { w: .Fixed(SIDE_W), h: .Fill }) { mut v =>
         let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
         v.row("head", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 6.0, style: head }) { mut v =>
-            label(mut v, "t", "Fichiers", a.medium(13.0), TEXT)
+            label(mut v, "t", "Files", a.medium(13.0), TEXT)
             v.space()
             let n = a.git.count()
-            let note = if a.git.state is .Unavailable { "git indisponible" } else if n == 0 { "" } else if n == 1 { "1 modifié" } else { "$n modifiés" }
+            let note = if a.git.state is .Unavailable { "git unavailable" } else if n == 0 { "" } else if n == 1 { "1 changed" } else { "$n changed" }
             if !note.is_empty() { label(mut v, "n", note, a.sans(12.0), FAINT) }
             fold_button(a, mut v)
         }
@@ -252,7 +252,7 @@ priv fn side(a: App, mut v: ui.View<Msg>) {
             v.stack("items", ui.Box { h: .Fill }) { mut v => side_marks(mut v, a, a.tree) }
         }
         v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move ev => .Send(.Side(move ev)) }
-        v.describe_label("Fichiers du projet")
+        v.describe_label("Project files")
     }
 }
 
@@ -272,7 +272,7 @@ priv fn tool_bar(a: App, mut v: ui.View<Msg>) {
         }
         if a.dirty() {
             v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(rgb(TEXT)), radius: 3.5 }) })
-            v.describe_label("Pas enregistré")
+            v.describe_label("Unsaved")
         }
         if !a.notice.is_empty() { label(mut v, "note", a.notice, a.sans(12.0), WARNING) }
         v.space()
@@ -308,7 +308,7 @@ priv fn zoom_control(a: App, mut v: ui.View<Msg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 6.0, border_w: 0.5, border: .Some(rgb(EDGE)) })
     v.row("zoom", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
         zoom_button(a, mut v, "less", "−", 28.0, -1)
-        zoom_button(a, mut v, "fit", "${a.zoom_percent()} %", 52.0, 0)
+        zoom_button(a, mut v, "fit", "${a.zoom_percent()}%", 52.0, 0)
         zoom_button(a, mut v, "more", "+", 28.0, 1)
     }
 }
@@ -347,7 +347,7 @@ priv fn page_image(a: App, mut v: ui.View<Msg>, p: Page, x: f32, w: f32, h: f32)
         if p.image.is_none() {
             let blank = v.style(ui.Style { bg: .Some(rgb(0x1f1f1f)), radius: 2.0 })
             v.col("blank", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: blank }) { mut v =>
-                if p.failed { label(mut v, "t", "Impossible à afficher", a.sans(13.0), FAINT) }
+                if p.failed { label(mut v, "t", "Cannot be shown", a.sans(13.0), FAINT) }
             }
         } else { v.image("image", ui.Size { w, h }, p.image) }
     }
@@ -359,14 +359,14 @@ priv fn no_picture(a: App, mut v: ui.View<Msg>) {
         let name = std.path.file_name(a.file.path) ?? ""
         if a.fonts { label(mut v, "icon", file_icon(name).glyph, icon_font(40.0), GHOST) }
         label(mut v, "name", shorten(name, 60), a.medium(13.0), TEXT)
-        label(mut v, "why", "Pas d'aperçu pour ce format · ${size_text(a.preview.size)}", a.sans(13.0), FAINT)
-        button(a, mut v, "show", "Afficher dans le Finder", false, .Reveal)
+        label(mut v, "why", "No preview for this format · ${size_text(a.preview.size)}", a.sans(13.0), FAINT)
+        button(a, mut v, "show", "Show in Finder", false, .Reveal)
     }
 }
 
 priv fn empty_note(a: App) -> str {
     if !a.shows() || !(a.mode is .Diff) || !a.file.rows.is_empty() || !a.file.old_known { return "" }
-    if a.file.old is .None { "Ce fichier n'est pas suivi par git" } else { "Aucun changement depuis le dernier commit" }
+    if a.file.old is .None { "This file is not tracked by git" } else { "No changes since the last commit" }
 }
 
 priv fn keycap(a: App, mut v: ui.View<Msg>, key: str, text: str) {
@@ -381,10 +381,10 @@ priv fn home(a: App, mut v: ui.View<Msg>) {
         wordmark(mut v)
         v.col("ways", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
             if !a.notice.is_empty() { label(mut v, "note", a.notice, a.sans(13.0), WARNING) } else {
-                label(mut v, "hint", if a.has_tree() { "Choisis un fichier dans la liste" } else { "Ouvre un dossier ou un fichier" }, a.sans(13.0), FAINT)
+                label(mut v, "hint", if a.has_tree() { "Pick a file from the list" } else { "Open a folder or a file" }, a.sans(13.0), FAINT)
             }
             v.row("open", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                button(a, mut v, "go", "Ouvrir…", false, .AskOpen)
+                button(a, mut v, "go", "Open…", false, .AskOpen)
                 v.row("keys", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
                     keycap(a, mut v, "cmd", "⌘")
                     keycap(a, mut v, "o", "O")
@@ -402,7 +402,7 @@ priv fn code(a: App, mut v: ui.View<Msg>) {
             if a.preview.known { if a.preview.pages.is_empty() { no_picture(a, mut v) } else { pages(a, mut v) } }
         }
         v.on_input { move ev => if passes(a, ev) { .Pass } else { .Send(.Code(move ev, cw)) } }
-        v.describe_label("Aperçu")
+        v.describe_label("Preview")
         return
     }
     v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
@@ -416,7 +416,7 @@ priv fn code(a: App, mut v: ui.View<Msg>) {
         }
     }
     v.on_input { move ev => if passes(a, ev) { .Pass } else { .Send(.Code(move ev, cw)) } }
-    v.describe_label("Texte du fichier")
+    v.describe_label("File text")
 }
 
 /// Draws `text`, the bytes in `marks` in the bright colour.
@@ -451,8 +451,8 @@ priv fn find_marks(mut v: ui.View<Msg>, a: App, wide: f32) {
     for r in first..last {
         let y = FIND_PAD + r.to_f32() * FIND_ROW - a.find.top
         match rows[r] {
-            .Names => put(mut v, "Fichiers", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
-            .Lines => put(mut v, "Dans les fichiers", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
+            .Names => put(mut v, "Files", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
+            .Lines => put(mut v, "In files", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
             .Result(i) => {
                 let on = i == a.find.pick
                 if on { bar(mut v, 6.0, y, wide - 12.0, FIND_ROW, 6.0, 0x393939) }
@@ -525,7 +525,7 @@ priv fn palette(a: App, mut v: ui.View<Msg>) {
                     font: a.sans(15.0), color: .Some(rgb(if a.find.query.is_empty() { FAINT } else { TEXT })), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear())
                     pad: ui.Insets.xy(0.0, 6.0), caret_ink: .Some(rgb(CARET))
                 })
-                v.field("field", "Chercher un fichier ou du texte", a.find.query, ui.FieldSpec { style: st }) { move q => .FindQuery(move q) }
+                v.field("field", "Search files and text", a.find.query, ui.FieldSpec { style: st }) { move q => .FindQuery(move q) }
                 v.on_key(.Down, ui.Mods {}, .FindMove(1))
                 v.on_key(.Up, ui.Mods {}, .FindMove(-1))
                 v.on_key(.Enter, ui.Mods {}, .FindGo)
@@ -538,10 +538,10 @@ priv fn palette(a: App, mut v: ui.View<Msg>) {
                     v.stack("rows", ui.Box { h: .Fill }) { mut v => find_marks(mut v, a, wide) }
                 }
                 v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move ev => .Send(.FindInput(move ev)) }
-                v.describe_label("Résultats")
+                v.describe_label("Results")
             } else if !a.find.query.is_empty() {
                 v.col("none", ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center }) { mut v =>
-                    label(mut v, "t", if a.find.busy { "Recherche…" } else { "Aucun résultat" }, a.sans(13.0), FAINT)
+                    label(mut v, "t", if a.find.busy { "Searching…" } else { "No results" }, a.sans(13.0), FAINT)
                 }
             }
         }
@@ -561,7 +561,7 @@ priv fn terminal(a: App, mut v: ui.View<Msg>) {
                 v.on_click(.TermToggle)
                 label(mut v, "x", "×", a.sans(15.0), FAINT)
             }
-            v.describe_click_label("Fermer le terminal")
+            v.describe_click_label("Close the terminal")
         }
         v.on_input_masked(ui.InputMask.pointer()) { move ev => if ev.kind is .Move && !a.gripping() { .Pass } else { .Send(.TermGrip(move ev)) } }
         v.stack("shell", ui.Box { h: .Fill }) { mut v => ui.terminal.view_pane(a.term.pane, mut v) }
@@ -586,20 +586,20 @@ priv fn question(a: App, mut v: ui.View<Msg>) {
             v.describe_dialog()
             v.key(.Escape, ui.Mods {}, .Answer(.Cancel))
             let (title, text): (str, str) = match ask {
-                .Unsaved(_) => ("Enregistrer les modifications ?", "« $name » contient du texte pas encore enregistré.")
-                .DiskChanged { .. } => ("Le fichier a changé sur le disque", "Un autre programme a modifié « $name », et tu as aussi des modifications ici.")
+                .Unsaved(_) => ("Save your changes?", "“$name” has changes that are not saved yet.")
+                .DiskChanged { .. } => ("The file changed on disk", "Another program changed “$name”, and you have changes here too.")
             }
             label(mut v, "title", title, a.medium(15.0), TEXT)
             v.text_box("body", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: 20.0, ..a.sans(13.0) }, color: .Some(rgb(MUTED)) }))
             v.row("choices", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.space()
-                button(a, mut v, "cancel", "Annuler", false, .Answer(.Cancel))
+                button(a, mut v, "cancel", "Cancel", false, .Answer(.Cancel))
                 if ask is .Unsaved(_) {
-                    button(a, mut v, "drop", "Abandonner", false, .Answer(.Discard))
-                    button(a, mut v, "save", "Enregistrer", true, .Answer(.Save))
+                    button(a, mut v, "drop", "Discard", false, .Answer(.Discard))
+                    button(a, mut v, "save", "Save", true, .Answer(.Save))
                 } else {
-                    button(a, mut v, "reload", "Recharger", false, .Answer(.Reload))
-                    button(a, mut v, "keep", "Garder ma version", true, .Answer(.Keep))
+                    button(a, mut v, "reload", "Reload", false, .Answer(.Reload))
+                    button(a, mut v, "keep", "Keep my version", true, .Answer(.Keep))
                 }
             }
         }

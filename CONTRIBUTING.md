@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping. Issues and pull requests are welcome in English or French.
+Thank you for helping. Issues and pull requests are welcome.
 
 ## Before you start
 
@@ -8,7 +8,7 @@ Thank you for helping. Issues and pull requests are welcome in English or French
 - **Small fix:** send a pull request directly.
 - **New feature:** open an issue first. Bloodcode stays small on purpose, so extensions, a debugger or a settings screen will probably be declined.
 
-Good places to begin: colours for more languages (a line in the table of `languages.blood` is often enough), file icons (`icons.blood`), an English interface, and Windows and Linux support.
+Good places to begin: colours for more languages (a line in the table of `languages.blood` is often enough), file icons (`icons.blood`), and Windows and Linux support.
 
 ## Set up
 

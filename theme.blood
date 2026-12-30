@@ -74,7 +74,7 @@ pub fn button(a: App, mut v: ui.View<Msg>, key: str, text: str, contrast: bool, 
     v.button_styled(key, text, st, move msg)
 }
 
-/// "Code | Diff", with "Aperçu" first for a drawing: the raised part slides to the chosen side.
+/// "Code | Diff", with "Preview" first for a drawing: the raised part slides to the chosen side.
 pub fn segments(a: App, mut v: ui.View<Msg>) {
     let half: f32 = 62.0
     let drawing = is_picture(a.file.path)
@@ -85,7 +85,7 @@ pub fn segments(a: App, mut v: ui.View<Msg>) {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, half * count, 28.0), fill: rgb(RAISED), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE) })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at * half, 0.0, half, 28.0), fill: rgb(PANEL), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE_STRONG) })
         v.row("items", ui.Box { h: .Fill }) { mut v =>
-            if drawing { segment(a, mut v, "preview", "Aperçu", .Preview, half) }
+            if drawing { segment(a, mut v, "preview", "Preview", .Preview, half) }
             segment(a, mut v, "code", "Code", .Code, half)
             segment(a, mut v, "diff", "Diff", .Diff, half)
         }

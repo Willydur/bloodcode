@@ -150,8 +150,8 @@ test "a picture changed on disk is looked at again" {
 }
 
 test "sizes read naturally" {
-    assert size_text(0) == "0 octet" && size_text(1) == "1 octet" && size_text(900) == "900 octets"
-    assert size_text(1536) == "1,5 Ko" && size_text(5_242_880) == "5 Mo" && size_text(3_435_973_836) == "3,2 Go"
+    assert size_text(0) == "0 bytes" && size_text(1) == "1 byte" && size_text(900) == "900 bytes"
+    assert size_text(1536) == "1.5 KB" && size_text(5_242_880) == "5 MB" && size_text(3_435_973_836) == "3.2 GB"
 }
 
 test "dragging moves an enlarged picture, inside its edges" {

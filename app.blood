@@ -324,7 +324,7 @@ priv fn show_text(mut a: App, path: str, move text: str, read_only: bool, stamp:
     a.left = 0.0
     a.compose = ""
     a.dragging = false
-    a.notice = if read_only { "Lecture seule : plus de 5 Mo" } else { "" }
+    a.notice = if read_only { "Read-only: over 5 MB" } else { "" }
     a.fx.push(.FocusCode)
     a.fx.push(.ReadHead(path.clone()))
 }
@@ -463,7 +463,7 @@ priv fn go_on(mut a: App, move next: Next) needs { std.sys.Fs } {
         .OpenAt(path, h) => { open_now(mut a, path); if a.file.path == path { a.mode = .Code; go_to(mut a, h) } }
         .OpenDeleted(path) => {
             show_text(mut a, path, "", true, .None)
-            a.notice = "Fichier supprimé"
+            a.notice = "Deleted file"
             a.mode = .Diff
         }
         .Leave => a.fx.push(.Quit)
@@ -519,7 +519,7 @@ priv fn reload(mut a: App) -> bool needs { std.sys.Fs } {
             }
             .Binary { size, stamp } => {
                 // It was text and is not any more: what is typed here is all that is left of it.
-                if a.file.binary { a.file.stamp = stamp; a.file.seen = .None; a.file.gone = false; a.preview.size = size } else { failed = "Ce fichier n'est plus du texte" }
+                if a.file.binary { a.file.stamp = stamp; a.file.seen = .None; a.file.gone = false; a.preview.size = size } else { failed = "This file is no longer text" }
             }
             .Failed(why) => failed = why.clone()
         }
@@ -542,7 +542,7 @@ priv fn disk_changed(mut a: App) needs { std.sys.Fs } {
             // `stamp` is absent only for a deleted file shown for its diff.
             if !(a.file.stamp is .None) {
                 a.file.gone = true
-                a.notice = if a.file.read_only { "Supprimé du disque" } else { "Supprimé du disque : enregistrez pour le recréer" }
+                a.notice = if a.file.read_only { "Deleted from disk" } else { "Deleted from disk: save to create it again" }
             }
         } else {
             if a.file.gone { a.file.gone = false; a.notice = "" }
@@ -691,7 +691,7 @@ priv fn keyboard(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
             }
         }
     }
-    if locked { a.notice = "Fichier en lecture seule" } else { reveal(mut a) }
+    if locked { a.notice = "This file is read-only" } else { reveal(mut a) }
 }
 
 /// Keys the text area leaves to the window's own shortcuts.
@@ -713,7 +713,7 @@ priv fn insert_text(mut a: App, text: str, pasted: bool) {
     if a.shows() {
         if a.file.read_only { locked = true } else if pasted { a.file.buf.paste(text) } else { a.file.buf.insert(text) }
     }
-    if locked { a.notice = "Fichier en lecture seule" } else { reveal(mut a) }
+    if locked { a.notice = "This file is read-only" } else { reveal(mut a) }
 }
 
 priv fn code_input(mut a: App, ev: ui.InputEvent) {
@@ -753,7 +753,7 @@ pub fn App.update(mut a: App, move msg: Msg) needs { std.sys.Fs } {
         .PickItem(i) => pick(mut a, i)
         .FoldAll => {
             if a.tree.any_open() { a.tree.fold_all(a.git); a.side_top = 0.0 } else if !a.tree.unfold_all(a.git) {
-                a.notice = "Très grand projet : seuls les 1000 premiers dossiers sont dépliés"
+                a.notice = "Very large project: only the first 1000 folders are unfolded"
             }
             a.hover = .None
         }

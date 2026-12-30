@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- The interface and the documents are in English
+
 ## 0.2.0
 
 - Previews: images (PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, icons, PSD), SVG, PDF, and the first view of films, Office documents and fonts when macOS can draw one

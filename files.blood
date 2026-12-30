@@ -29,10 +29,10 @@ pub fn stamp(path: str) -> Option<Stamp> needs { std.sys.Fs } {
 
 pub fn explain(kind: std.sys.IoKind) -> str {
     match kind {
-        .NotFound => "le fichier n'existe plus"
-        .Denied => "accès refusé"
-        .IsDir => "c'est un dossier"
-        _ => "erreur du disque ($kind)"
+        .NotFound => "the file is gone"
+        .Denied => "access denied"
+        .IsDir => "it is a folder"
+        _ => "disk error ($kind)"
     }
 }
 
@@ -52,7 +52,7 @@ pub fn load_file(path: str) -> LoadResult needs { std.sys.Fs } {
     // A film of several gigabytes is not read to learn that it is not text.
     if starts_binary(path) { return .Binary { size: if at is .Some(s) { s.len } else { 0 }, stamp: at } }
     let bytes = std.sys.Fs.read_regular_bounded(target(path), MAX_READ_BYTES) catch {
-        std.sys.IoError { kind, .. } => return .Failed("Impossible d'ouvrir : ${explain(kind)}")
+        std.sys.IoError { kind, .. } => return .Failed("Could not open: ${explain(kind)}")
     }
     let n = bytes.len()
     let text = bytes.to_str() catch { std.Malformed { .. } => return .Binary { size: n, stamp: at } }
@@ -62,9 +62,9 @@ pub fn load_file(path: str) -> LoadResult needs { std.sys.Fs } {
 pub fn save_file(path: str, text: str) -> SaveResult needs { std.sys.Fs } {
     // Replacing a file does not need the right to write to it, so check it here.
     let st = try { std.sys.Fs.stat(target(path))? } catch { std.sys.IoError { .. } => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, mode: 128 } }
-    if (st.mode & 146) == 0 { return .Failed("Pas enregistré : fichier protégé en écriture") }
+    if (st.mode & 146) == 0 { return .Failed("Not saved: the file is write-protected") }
     try {
         std.sys.Fs.write(target(path), std.bytes.of_str(text))?
         .Saved(stamp(path))
-    } catch { std.sys.IoError { kind, .. } => .Failed("Pas enregistré : ${explain(kind)}") }
+    } catch { std.sys.IoError { kind, .. } => .Failed("Not saved: ${explain(kind)}") }
 }

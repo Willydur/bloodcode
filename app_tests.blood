@@ -117,7 +117,7 @@ test "saving writes the file, a failed save keeps the text and says so" {
         sh("chmod", ["555", dir.clone()])?
         a.update(.Save)
         sh("chmod", ["755", dir.clone()])?
-        assert a.dirty() && a.notice.contains("Pas enregistré")
+        assert a.dirty() && a.notice.contains("Not saved")
         assert text_of(a) == "é!a\r\nb" && std.sys.Fs.read_text("$dir/a.txt")? == "éa\r\nb"
     }
 }
