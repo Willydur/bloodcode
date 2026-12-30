@@ -1,0 +1,65 @@
+namespace bloodcode
+
+priv fn names(t: Tree) -> str {
+    let out: Vec<str> = []
+    for i in t.items { out.push(i.name.clone()) }
+    std.text.join(out, " ")
+}
+
+test "folders come first, .git is hidden, ignored items are greyed, deleted files stay listed" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        sample(d.path())?
+        let g = read_git(d.path())
+        let t = Tree.new(d.path())
+        t.refresh(g)
+        assert names(t) == "build src .gitignore README.md trace.log"
+        assert t.items[0].ignored && t.items[4].ignored && !t.items[1].ignored
+        assert t.items[1].mark == '*'
+        t.toggle(1, g)
+        assert names(t) == "build src a.txt neuf.txt parti.txt .gitignore README.md trace.log"
+        assert t.items[4].mark == 'D' && t.items[4].depth == 1
+        // Everything inside an ignored folder is greyed too.
+        t.toggle(0, g)
+        assert t.items[1].name == "deep" && t.items[1].ignored
+        t.toggle(0, g)
+        t.toggle(1, g)
+        assert names(t) == "build src .gitignore README.md trace.log"
+    }
+}
+
+test "a refresh keeps folders open and shows new files" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        std.sys.Fs.make_dir_all(d.join("b/c")?)?
+        std.sys.write_text(d.join("Zed")?, "")?
+        std.sys.write_text(d.join("abc")?, "")?
+        let t = Tree.new(d.path())
+        t.refresh(GitInfo {})
+        assert names(t) == "b abc Zed"
+        t.toggle(0, GitInfo {})
+        std.sys.write_text(d.join("b/neuf")?, "")?
+        t.refresh(GitInfo {})
+        assert names(t) == "b c neuf abc Zed"
+    }
+}
+
+test "a deleted folder stays listed with its files" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        sample(d.path())?
+        std.sys.Fs.remove(d.join("src/a.txt")?)?
+        std.sys.Fs.remove(d.join("src/neuf.txt")?)?
+        sh("rmdir", [d.join("src")?])?
+        let g = read_git(d.path())
+        let t = Tree.new(d.path())
+        t.refresh(g)
+        assert names(t) == "build src .gitignore README.md trace.log" && t.items[1].dir
+        t.toggle(1, g)
+        assert names(t) == "build src a.txt parti.txt .gitignore README.md trace.log"
+        assert t.items[2].mark == 'D' && t.items[2].path == "src/a.txt"
+    }
+}

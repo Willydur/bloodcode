@@ -1,0 +1,509 @@
+/// Drawing. Reads the app's state and never changes it.
+namespace bloodcode
+
+priv fn put(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, font: ui.Font, color: u32) {
+    // The toolkit centres one line, but starts at the top when two would fit: leave room for one.
+    let one = std.num.min(h, font.size_pt * 1.6)
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - one) / 2.0, w, one), color: rgb(color), font })
+}
+
+priv fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color })
+}
+
+/// Longest piece of one line drawn at once; the rest is past any screen edge.
+priv const MAX_CELLS: u64 = 600
+
+/// Paints the visible part of one line. Pieces are cut at colour changes and around wide
+/// characters, and each starts on its exact column.
+priv fn paint_line(mut v: ui.View<Msg>, a: App, line: str, spans: Vec<syntax.Span>, x0: f32, y: f32) {
+    let from_col = (a.left / a.cw).to_u64()
+    let to_col = from_col + std.num.min((a.view_w() / a.cw).to_u64() + 2, MAX_CELLS)
+    let i: u64 = 0
+    let col: u64 = 0
+    // Skips plain ASCII quickly in very long lines.
+    let piece: u64 = 0
+    let piece_col: u64 = 0
+    let ink: u32 = TEXT
+    let s: u64 = 0
+    while i < line.len() && col < to_col {
+        while s < spans.len() && spans[s].end <= i { s += 1 }
+        let want: u32 = if s < spans.len() && spans[s].start <= i { tone_color(spans[s].tone) } else { TEXT }
+        let next = std.text.next_grapheme(line, i)
+        let b = line.byte(i)
+        let w = col_step(line, i, next, col)
+        let odd = b >= 128 || b == '\t'
+        if want != ink || odd || col == from_col {
+            flush(mut v, a, line, piece, i, piece_col, x0, y, ink)
+            piece = i
+            piece_col = col
+            ink = want
+        }
+        col += w
+        i = next
+        if odd {
+            if b != '\t' { flush(mut v, a, line, piece, i, piece_col, x0, y, ink) }
+            piece = i
+            piece_col = col
+        }
+    }
+    flush(mut v, a, line, piece, i, piece_col, x0, y, ink)
+}
+
+priv fn flush(mut v: ui.View<Msg>, a: App, line: str, from: u64, to: u64, col: u64, x0: f32, y: f32, ink: u32) {
+    let n = to - from
+    if n == 0 || (col + n).to_f32() * a.cw < a.left { return }
+    let part: view str = line[from..to]
+    put(mut v, part, x0 + col.to_f32() * a.cw, y, (n + 2).to_f32() * a.cw, LINE_H, a.mono(), ink)
+}
+
+priv fn paint_selection(mut v: ui.View<Msg>, a: App, f: File, line: u64, x0: f32, y: f32) {
+    let (lo, hi) = f.buf.selection()
+    if lo == hi { return }
+    let start = f.buf.line_start(line)
+    let end = f.buf.line_end(line)
+    if hi <= start || lo > end { return }
+    let text: view str = f.buf.line(line)
+    let c0 = if lo > start { col_of(text, lo - start) } else { 0 }
+    // A selected line break shows as one extra cell.
+    let c1 = if hi > end { col_of(text, end - start) + 1 } else { col_of(text, hi - start) }
+    fill(mut v, x0 + c0.to_f32() * a.cw, y, (c1 - c0).to_f32() * a.cw, LINE_H, rgb(SELECTION))
+}
+
+priv fn bar(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: rgb(color), radius })
+}
+
+priv fn row_color(k: RowKind) -> Option<u32> {
+    match k { .Removed => .Some(REMOVED_ROW), .Added => .Some(ADDED_ROW), .Gap(_) => .Some(0x1b1b1b), .Same => .None }
+}
+
+priv fn code_marks(mut v: ui.View<Msg>, a: App, f: File) {
+    let (first, last) = a.visible_rows()
+    let x0 = a.gutter() - a.left
+    let wide = a.view_w()
+    let (caret_line, caret_col) = f.buf.caret_cell()
+    for r in first..last {
+        let y = r.to_f32() * LINE_H - a.top
+        if a.mode is .Diff {
+            let row = f.rows[r]
+            if row_color(row.kind) is .Some(c) { fill(mut v, 0.0, y, wide, LINE_H, rgb(c)) }
+            match row.kind {
+                .Removed => {
+                    if f.old is .Some(o) { if row.old < o.line_count() { paint_line(mut v, a, o.line(row.old), f.old_colors.spans(o, row.old), x0, y) } }
+                }
+                .Added | .Same => paint_line(mut v, a, f.buf.line(row.new), f.colors.spans(f.buf, row.new), x0, y)
+                .Gap(n) => put(mut v, "$n lignes identiques", a.gutter(), y, 400.0, LINE_H, a.sans(12.0), FAINT)
+            }
+            continue
+        }
+        if r == caret_line && a.focused { fill(mut v, 0.0, y, wide, LINE_H, rgb(CARET_LINE)) }
+        paint_selection(mut v, a, f, r, x0, y)
+        paint_line(mut v, a, f.buf.line(r), f.colors.spans(f.buf, r), x0, y)
+        if r == caret_line && a.focused {
+            let x = x0 + caret_col.to_f32() * a.cw
+            if !a.compose.is_empty() {
+                let w = std.text.str_width(a.compose).to_f32() * a.cw
+                fill(mut v, x, y, w, LINE_H, rgb(RAISED))
+                put(mut v, a.compose, x, y, w + a.cw, LINE_H, a.mono(), TEXT)
+                fill(mut v, x, y + LINE_H - 2.0, w, 1.0, rgb(MUTED))
+            }
+            bar(mut v, x - 0.5, y + 2.0, 1.5, LINE_H - 4.0, 0.75, CARET)
+        }
+    }
+    scroll_thumb(mut v, wide, a.top, a.row_count().to_f32() * LINE_H, a.view_h())
+}
+
+/// Position in a list longer than its view.
+priv fn scroll_thumb(mut v: ui.View<Msg>, wide: f32, top: f32, all: f32, h: f32) {
+    if all <= h { return }
+    let size = std.num.max(h * h / all, 32.0)
+    let at = std.num.min(top / std.num.max(all - h, 1.0), 1.0)
+    bar(mut v, wide - 8.0, 4.0 + (h - size - 8.0) * at, 4.0, size, 2.0, 0x3f3f3f)
+}
+
+priv fn gutter_marks(mut v: ui.View<Msg>, a: App, f: File) {
+    let (first, last) = a.visible_rows()
+    let w = a.gutter()
+    let font = ui.Font { align: .Right, ..a.mono() }
+    let caret_line = f.buf.line_of(f.buf.caret())
+    for r in first..last {
+        let y = r.to_f32() * LINE_H - a.top
+        if a.mode is .Code {
+            let here = r == caret_line && a.focused
+            if here { fill(mut v, 0.0, y, w, LINE_H, rgb(CARET_LINE)) }
+            put(mut v, "${r + 1}", 0.0, y, w - 20.0, LINE_H, font, if here { MUTED } else { GHOST })
+            continue
+        }
+        let row = f.rows[r]
+        if row_color(row.kind) is .Some(c) { fill(mut v, 0.0, y, w, LINE_H, rgb(c)) }
+        let (n, edge): (u64, u32) = match row.kind {
+            .Removed => (row.old + 1, REMOVED_BAR)
+            .Added => (row.new + 1, ADDED_BAR)
+            .Same => (row.new + 1, 0)
+            .Gap(_) => { put(mut v, "⋯", 0.0, y, w - 20.0, LINE_H, font, FAINT); continue }
+        }
+        if edge != 0 { fill(mut v, 0.0, y, 3.0, LINE_H, rgb(edge)) }
+        put(mut v, "$n", 0.0, y, w - 20.0, LINE_H, font, if edge != 0 { edge } else { GHOST })
+    }
+}
+
+/// Indent of one tree level: its guide sits under the middle of the parent's chevron.
+priv const INDENT: f32 = 16.0
+priv const TREE_PAD: f32 = 8.0
+
+priv fn side_marks(mut v: ui.View<Msg>, a: App, t: Tree) {
+    let first = (a.side_top / ITEM_H).to_u64()
+    let last = std.num.min(first + (a.view_h() / ITEM_H).to_u64() + 2, t.items.len())
+    for i in first..last {
+        let it = t.items[i]
+        let y = 6.0 + i.to_f32() * ITEM_H - a.side_top
+        let x = TREE_PAD + 8.0 + it.depth.to_f32() * INDENT
+        let on = !it.dir && t.full_path(it.path) == a.file.path
+        if on { bar(mut v, TREE_PAD, y, SIDE_W - TREE_PAD * 2.0, ITEM_H, 6.0, PRESSED) } else if a.hover == .Some(i) {
+            bar(mut v, TREE_PAD, y, SIDE_W - TREE_PAD * 2.0, ITEM_H, 6.0, HOVER)
+        }
+        for d in 0..it.depth { fill(mut v, TREE_PAD + 15.5 + d.to_f32() * INDENT, y, 1.0, ITEM_H, rgb(RULE)) }
+        if it.dir {
+            let sign = if a.fonts { if it.open { CHEVRON_DOWN } else { CHEVRON_RIGHT } } else if it.open { "▾" } else { "▸" }
+            put(mut v, sign, x, y, 18.0, ITEM_H, if a.fonts { icon_font(14.0) } else { a.sans(14.0) }, if it.ignored { GHOST } else { FAINT })
+        } else if a.fonts {
+            let icon = file_icon(it.name)
+            put(mut v, icon.glyph, x, y, 20.0, ITEM_H, icon_font(15.0), if it.ignored { GHOST } else if on { icon.color } else { FAINT })
+        }
+        let ink: u32 = if it.ignored { GHOST } else if on { TEXT } else { MUTED }
+        let room = std.num.max(((SIDE_W - x - 56.0) / 6.8).to_u64(), 6)
+        put(mut v, shorten(it.name, room), x + 22.0, y, SIDE_W, ITEM_H, a.sans(13.0), ink)
+        if it.ignored || it.mark == 0 { continue }
+        let (sign, color): (str, u32) = match it.mark { 'A' => ("A", SUCCESS), 'D' => ("D", DANGER), '!' => ("!", WARNING), '*' => ("", INFO), _ => ("M", INFO) }
+        if sign.is_empty() { bar(mut v, SIDE_W - 26.5, y + 11.5, 5.0, 5.0, 2.5, color) } else {
+            put(mut v, sign, SIDE_W - 32.0, y, 16.0, ITEM_H, ui.Font { align: .Center, ..a.medium(11.0) }, color)
+        }
+    }
+    scroll_thumb(mut v, SIDE_W, a.side_top, t.items.len().to_f32() * ITEM_H + 12.0, a.view_h())
+}
+
+/// Keeps the start and the extension of a name too long for the panel.
+pub fn shorten(name: str, room: u64) -> str {
+    if std.text.grapheme_count(name) <= room { return name.clone() }
+    let tail_from = ui.doc.boundary(name, std.u64.saturating_sub(name.len(), 6), .After)
+    let head: u64 = 0
+    for _i in 0..std.u64.saturating_sub(room, 7) { if head < tail_from { head = std.text.next_grapheme(name, head) } }
+    "${name[0..head]}…${name[tail_from..]}"
+}
+
+/// The folder of the open file, relative to the project, with its final slash.
+priv fn folder_of(a: App) -> str {
+    let dir = std.path.parent(a.file.path) ?? ""
+    if !a.has_tree() || !a.file.path.starts_with("${a.tree.root}/") { return "" }
+    if dir.len() <= a.tree.root.len() { "" } else { "${dir[a.tree.root.len() + 1..]}/" }
+}
+
+priv fn title_bar(a: App, mut v: ui.View<Msg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 84.0, top: 0.0, right: INSET, bottom: 4.0 } })
+    v.row("title", ui.Box { h: .Fixed(TITLE_H), align: .Center, gap: 8.0, style: pad }) { mut v =>
+        let name = if a.has_tree() { std.path.file_name(a.tree.root) ?? a.tree.root.clone() } else { "bloodcode" }
+        label(mut v, "project", shorten(name, 60), a.medium(13.0), MUTED)
+        v.space()
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(9.0, 3.0), radius: 6.0, font: a.sans(13.0), color: .Some(rgb(MUTED)), hover_color: .Some(rgb(TEXT))
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x171717)), pressed_bg: .Some(rgb(0x212121))
+        })
+        v.button_styled("open", "Ouvrir", st, .AskOpen)
+    }
+}
+
+priv fn side(a: App, mut v: ui.View<Msg>) {
+    v.col("tree", ui.Box { w: .Fixed(SIDE_W), h: .Fill }) { mut v =>
+        let head = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
+        v.row("head", ui.Box { h: .Fixed(BAR_H), align: .Center, style: head }) { mut v =>
+            label(mut v, "t", "Fichiers", a.medium(13.0), TEXT)
+            v.space()
+            let n = a.git.count()
+            let note = if a.git.state is .Unavailable { "git indisponible" } else if n == 0 { "" } else if n == 1 { "1 modifié" } else { "$n modifiés" }
+            if !note.is_empty() { label(mut v, "n", note, a.sans(12.0), FAINT) }
+        }
+        v.stack("side", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.stack("items", ui.Box { h: .Fill }) { mut v => side_marks(mut v, a, a.tree) }
+        }
+        v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move ev => .Send(.Side(move ev)) }
+        v.describe_label("Fichiers du projet")
+    }
+}
+
+priv fn tool_bar(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+    v.row("bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 8.0, style: st }) { mut v =>
+        let name = std.path.file_name(a.file.path) ?? ""
+        if a.fonts {
+            let icon = file_icon(name)
+            label(mut v, "icon", icon.glyph, icon_font(15.0), icon.color)
+        }
+        v.row("path", ui.Box { w: .Hug, align: .Center }) { mut v =>
+            let dir = folder_of(a)
+            let room = std.num.max(((a.view_w() - 330.0) / 7.0).to_u64(), 14)
+            if !dir.is_empty() && dir.len() + name.len() <= room { label(mut v, "dir", dir, a.sans(13.0), FAINT) }
+            label(mut v, "name", shorten(name, room), a.medium(13.0), TEXT)
+        }
+        if a.dirty() {
+            v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: v.style(ui.Style { bg: .Some(rgb(TEXT)), radius: 3.5 }) })
+            v.describe_label("Pas enregistré")
+        }
+        if !a.notice.is_empty() { label(mut v, "note", a.notice, a.sans(12.0), WARNING) }
+        v.space()
+        if a.file.added + a.file.removed > 0 {
+            let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } })
+            v.row("count", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+                if a.file.added > 0 { label(mut v, "plus", "+${a.file.added}", a.medium(12.0), SUCCESS) }
+                if a.file.removed > 0 { label(mut v, "minus", "−${a.file.removed}", a.medium(12.0), DANGER) }
+            }
+        }
+        segments(a, mut v)
+    }
+}
+
+priv fn empty_note(a: App) -> str {
+    if !a.shows() || !(a.mode is .Diff) || !a.file.rows.is_empty() || !a.file.old_known { return "" }
+    if a.file.old is .None { "Ce fichier n'est pas suivi par git" } else { "Aucun changement depuis le dernier commit" }
+}
+
+priv fn keycap(a: App, mut v: ui.View<Msg>, key: str, text: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 4.0, border_w: 0.5, border: .Some(rgb(EDGE_STRONG)) })
+    v.row(key, ui.Box { w: .Fixed(if text.len() > 1 && text.byte(0) < 128 { 30.0 } else { 20.0 }), h: .Fixed(20.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        label(mut v, "k", text, a.sans(if text.len() > 1 { 11.0 } else { 12.0 }), MUTED)
+    }
+}
+
+priv fn home(a: App, mut v: ui.View<Msg>) {
+    v.col("home", ui.Box { h: .Fill, gap: 32.0, align: .Center, justify: .Center }) { mut v =>
+        wordmark(mut v)
+        v.col("ways", ui.Box { w: .Hug, gap: 14.0, align: .Center }) { mut v =>
+            if !a.notice.is_empty() { label(mut v, "note", a.notice, a.sans(13.0), WARNING) } else {
+                label(mut v, "hint", if a.has_tree() { "Choisis un fichier dans la liste" } else { "Ouvre un dossier ou un fichier" }, a.sans(13.0), FAINT)
+            }
+            v.row("open", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                button(a, mut v, "go", "Ouvrir…", false, .AskOpen)
+                v.row("keys", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                    keycap(a, mut v, "cmd", "⌘")
+                    keycap(a, mut v, "o", "O")
+                }
+            }
+        }
+    }
+}
+
+priv fn code(a: App, mut v: ui.View<Msg>) {
+    let cw = v.measure_text("00000000000000000000", a.mono()) / 20.0
+    let note = empty_note(a)
+    v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
+        v.stack("lines", ui.Box { h: .Fill }) { mut v => code_marks(mut v, a, a.file) }
+        if note.is_empty() {
+            v.stack("gutter", ui.Box { w: .Fixed(a.gutter()), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)) }) }) { mut v =>
+                gutter_marks(mut v, a, a.file)
+            }
+        } else {
+            v.col("note", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => label(mut v, "t", note, a.sans(13.0), FAINT) }
+        }
+    }
+    v.on_input { move ev => if passes(a, ev) { .Pass } else { .Send(.Code(move ev, cw)) } }
+    v.describe_label("Texte du fichier")
+}
+
+/// Draws `text`, the bytes in `marks` in the bright colour.
+priv fn marked(mut v: ui.View<Msg>, text: str, marks: Vec<u64>, x: f32, y: f32, font: ui.Font, quiet: u32) -> f32 {
+    let at = x
+    let i: u64 = 0
+    let m: u64 = 0
+    while i < text.len() {
+        while m < marks.len() && marks[m] < i { m += 1 }
+        let on = m < marks.len() && marks[m] == i
+        let end = i
+        // One run of characters that are all marked, or all not.
+        while end < text.len() {
+            while m < marks.len() && marks[m] < end { m += 1 }
+            if (m < marks.len() && marks[m] == end) != on { break }
+            end = std.text.next_grapheme(text, end)
+        }
+        let part: view str = text[i..end]
+        let w = v.measure_text(part, font)
+        put(mut v, part, at, y, w + 8.0, FIND_ROW, font, if on { TEXT } else { quiet })
+        at += w
+        i = end
+    }
+    at
+}
+
+priv fn find_marks(mut v: ui.View<Msg>, a: App, wide: f32) {
+    let rows = a.find.rows()
+    let first = (std.num.max(a.find.top - FIND_PAD, 0.0) / FIND_ROW).to_u64()
+    let last = std.num.min(first + (a.find_h() / FIND_ROW).to_u64() + 2, rows.len())
+    let n = a.find.names.len()
+    for r in first..last {
+        let y = FIND_PAD + r.to_f32() * FIND_ROW - a.find.top
+        match rows[r] {
+            .Names => put(mut v, "Fichiers", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
+            .Lines => put(mut v, "Dans les fichiers", 16.0, y, 300.0, FIND_ROW, a.medium(12.0), FAINT)
+            .Result(i) => {
+                let on = i == a.find.pick
+                if on { bar(mut v, 6.0, y, wide - 12.0, FIND_ROW, 6.0, 0x393939) }
+                let h = if i < n { a.find.names[i].clone() } else { a.find.lines[i - n].clone() }
+                let name = std.path.file_name(h.path) ?? h.path.clone()
+                if a.fonts {
+                    let icon = file_icon(name)
+                    put(mut v, icon.glyph, 16.0, y, 20.0, FIND_ROW, icon_font(15.0), if on { icon.color } else { FAINT })
+                }
+                let from = h.path.len() - name.len()
+                if h.is_line { find_line(mut v, a, h, name, y, wide) } else {
+                    // The name first, its folder after it.
+                    let in_name: Vec<u64> = []
+                    let in_dir: Vec<u64> = []
+                    for m in h.marks { if m >= from { in_name.push(m - from) } else { in_dir.push(m) } }
+                    let x = marked(mut v, name, in_name, 40.0, y, a.medium(13.0), MUTED)
+                    if from > 0 { let _ = marked(mut v, h.path[0..from - 1].clone(), in_dir, x + 8.0, y, a.sans(12.0), FAINT) }
+                }
+            }
+        }
+    }
+    scroll_thumb(mut v, wide, a.find.top, rows.len().to_f32() * FIND_ROW + FIND_PAD * 2.0, a.find_h())
+}
+
+/// A line of text with its match, and where it is on the right.
+priv fn find_line(mut v: ui.View<Msg>, a: App, h: Hit, name: str, y: f32, wide: f32) {
+    let place = "${shorten(name, 28)}:${h.line + 1}"
+    let place_w = v.measure_text(place, a.sans(12.0))
+    put(mut v, place, wide - 16.0 - place_w, y, place_w + 8.0, FIND_ROW, a.sans(12.0), FAINT)
+    let cells = std.num.max((wide - 72.0 - place_w) / a.cw, 10.0).to_u64()
+    // One space per tab keeps every offset.
+    let text = h.text.replace("\t", " ")
+    // Starts at the first letter, or close enough to the match for it to be seen.
+    let from: u64 = 0
+    while from < h.shown && text.byte(from) == ' ' { from += 1 }
+    let ahead = h.shown - from
+    if ahead + h.len > cells { from = std.text.floor_char_boundary(text, h.shown - std.num.min(cells / 3, ahead)) }
+    let to = std.text.floor_char_boundary(text, std.num.min(from + cells, text.len()))
+    let font = a.mono()
+    let hit_to = std.num.max(std.num.min(h.shown + h.len, to), h.shown)
+    let before: view str = text[from..h.shown]
+    let match_text: view str = text[h.shown..hit_to]
+    let after: view str = text[hit_to..std.num.max(to, hit_to)]
+    let x: f32 = 40.0
+    let bw = v.measure_text(before, font)
+    let mw = v.measure_text(match_text, font)
+    bar(mut v, x + bw - 1.0, y + 6.0, mw + 2.0, FIND_ROW - 12.0, 3.0, 0x33479a)
+    put(mut v, before, x, y, bw + 8.0, FIND_ROW, font, MUTED)
+    put(mut v, match_text, x + bw, y, mw + 8.0, FIND_ROW, font, TEXT)
+    put(mut v, after, x + bw + mw, y, wide, FIND_ROW, font, MUTED)
+}
+
+priv fn palette(a: App, mut v: ui.View<Msg>) {
+    if !a.find.open { return }
+    let wide = std.num.min(FIND_W, a.w - 40.0)
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0, 0.4)), pad: ui.Insets { left: 0.0, top: 84.0, right: 0.0, bottom: 0.0 } })
+    v.col("find", ui.Box { h: .Fill, align: .Center, style: scrim }) { mut v =>
+        v.on_click(.FindClose)
+        let card = v.style(ui.Style {
+            bg: .Some(rgb(RAISED)), radius: 12.0, border_w: 0.5, border: .Some(rgb(0x4a4a4a)), clip_children: true
+            shadow_blur: 32.0, shadow_dy: 16.0, shadow_alpha: 0.4
+        })
+        v.col("card", ui.Box { w: .Fixed(wide), style: card }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .FindClose)
+            v.key(ui.KeyIn.Char { ch: 'p' }, ui.Mods { cmd: true }, .FindClose)
+            let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } })
+            v.row("bar", ui.Box { h: .Fixed(FIND_BAR), align: .Center, gap: 8.0, style: pad }) { mut v =>
+                let st = v.style(ui.Style {
+                    font: a.sans(15.0), color: .Some(rgb(if a.find.query.is_empty() { FAINT } else { TEXT })), bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear())
+                    pad: ui.Insets.xy(0.0, 6.0), caret_ink: .Some(rgb(CARET))
+                })
+                v.field("field", "Chercher un fichier ou du texte", a.find.query, ui.FieldSpec { style: st }) { move q => .FindQuery(move q) }
+                v.on_key(.Down, ui.Mods {}, .FindMove(1))
+                v.on_key(.Up, ui.Mods {}, .FindMove(-1))
+                v.on_key(.Enter, ui.Mods {}, .FindGo)
+                keycap(a, mut v, "esc", "esc")
+            }
+            let rows = a.find.rows().len()
+            if rows > 0 || !a.find.query.is_empty() { v.rect("rule", ui.Box { h: .Fixed(0.5), style: v.style(ui.Style { bg: .Some(rgb(EDGE_STRONG)) }) }) }
+            if rows > 0 {
+                v.stack("results", ui.Box { h: .Fixed(a.find_h()), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                    v.stack("rows", ui.Box { h: .Fill }) { mut v => find_marks(mut v, a, wide) }
+                }
+                v.on_input_masked(ui.InputMask.pointer().with(.Wheel)) { move ev => .Send(.FindInput(move ev)) }
+                v.describe_label("Résultats")
+            } else if !a.find.query.is_empty() {
+                v.col("none", ui.Box { h: .Fixed(64.0), align: .Center, justify: .Center }) { mut v =>
+                    label(mut v, "t", if a.find.busy { "Recherche…" } else { "Aucun résultat" }, a.sans(13.0), FAINT)
+                }
+            }
+        }
+    }
+}
+
+priv fn question(a: App, mut v: ui.View<Msg>) {
+    let .Some(ask) = a.ask else { return }
+    let name = std.path.file_name(a.file.path) ?? ""
+    let scrim = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0, 0.6)) })
+    v.col("ask", ui.Box { h: .Fill, align: .Center, justify: .Center, style: scrim }) { mut v =>
+        let card = v.style(ui.Style {
+            bg: .Some(rgb(RAISED)), radius: 12.0, border_w: 0.5, border: .Some(rgb(0x4a4a4a)), pad: ui.Insets.all(16.0)
+            shadow_blur: 32.0, shadow_dy: 16.0, shadow_alpha: 0.4
+        })
+        v.col("card", ui.Box { w: .Fixed(400.0), gap: 6.0, style: card }) { mut v =>
+            v.describe_dialog()
+            v.key(.Escape, ui.Mods {}, .Answer(.Cancel))
+            let (title, text): (str, str) = match ask {
+                .Unsaved(_) => ("Enregistrer les modifications ?", "« $name » contient du texte pas encore enregistré.")
+                .DiskChanged { .. } => ("Le fichier a changé sur le disque", "Un autre programme a modifié « $name », et tu as aussi des modifications ici.")
+            }
+            label(mut v, "title", title, a.medium(15.0), TEXT)
+            v.text_box("body", text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: 20.0, ..a.sans(13.0) }, color: .Some(rgb(MUTED)) }))
+            v.row("choices", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                button(a, mut v, "cancel", "Annuler", false, .Answer(.Cancel))
+                if ask is .Unsaved(_) {
+                    button(a, mut v, "drop", "Abandonner", false, .Answer(.Discard))
+                    button(a, mut v, "save", "Enregistrer", true, .Answer(.Save))
+                } else {
+                    button(a, mut v, "reload", "Recharger", false, .Answer(.Reload))
+                    button(a, mut v, "keep", "Garder ma version", true, .Answer(.Keep))
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(GROUND)) }) }) { mut v =>
+        let cmd = ui.Mods { cmd: true }
+        v.key(ui.KeyIn.Char { ch: 's' }, cmd, .Save)
+        v.key(ui.KeyIn.Char { ch: 'o' }, cmd, .AskOpen)
+        v.key(ui.KeyIn.Char { ch: 'd' }, cmd, .Show(if a.mode is .Diff { .Code } else { .Diff }))
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            title_bar(a, mut v)
+            v.stack("shell", ui.Box { h: .Fill, pad: ui.Insets { left: INSET, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
+                let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
+                v.row("panel", ui.Box { h: .Fill, style: panel }) { mut v =>
+                    if a.has_tree() { side(a, mut v) }
+                    v.col("main", ui.Box { h: .Fill }) { mut v =>
+                        if a.shows() { tool_bar(a, mut v); code(a, mut v) } else { home(a, mut v) }
+                    }
+                }
+                // Drawn last, over the panel: its edge and the rules between its parts.
+                v.stack("rules", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 10.0, border_w: 0.5, border: .Some(rgb(EDGE)) }) }) { mut v =>
+                    let h = a.view_h() + BAR_H
+                    if a.has_tree() { fill(mut v, SIDE_W - 0.5, 0.0, 0.5, h, rgb(EDGE)) }
+                    if a.shows() { fill(mut v, a.side_w(), BAR_H - 0.5, a.view_w(), 0.5, rgb(EDGE)) }
+                }
+                v.decorative()
+            }
+        }
+        if a.has_tree() { v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .FindOpen) }
+        palette(a, mut v)
+        question(a, mut v)
+    }
+}
+
+/// The palette's field, to give it the keyboard.
+pub fn find_id() -> ui.Id { ui.key("root").child("find").child("card").child("bar").child("field") }
+
+/// The text area, to give it the keyboard.
+pub fn code_id() -> ui.Id { ui.key("root").child("page").child("shell").child("panel").child("main").child("code") }

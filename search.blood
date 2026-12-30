@@ -1,0 +1,123 @@
+/// Finding files by name and text inside them.
+namespace bloodcode
+
+/// One result. A name hit has `marks`; a text hit has a line and the place of the match in it.
+pub struct Hit {
+    pub path: str
+    /// Bytes of `path` that match the query.
+    pub marks: Vec<u64> = []
+    pub is_line: bool = false
+    pub line: u64 = 0
+    /// The line, cut around the match when it is long.
+    pub text: str = ""
+    /// The match in the whole line, and in `text`.
+    pub at: u64 = 0
+    pub shown: u64 = 0
+    pub len: u64 = 0
+}
+
+priv const MAX_FILES: u64 = 200_000
+priv const MAX_NAMES: u64 = 50
+priv const MAX_LINES: u64 = 200
+/// Larger files are data more often than code.
+priv const MAX_BYTES: u64 = 1_048_576
+priv const CUT: u64 = 240
+
+/// Every file of the project, relative to `root`, without the ones git ignores.
+pub fn list_files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let w = walk.Walk.new(walk.Options { hidden: true, gitignore: .Always, ..walk.Options.from_strs([root.clone()]) })
+    let out: Vec<str> = []
+    while out.len() < MAX_FILES {
+        let next = w.next()
+        let .Some(e) = next else { break }
+        if !(e.kind is .File) { continue }
+        // A name that is not UTF-8 cannot be shown or opened here.
+        let path = e.rel.to_str() catch { std.Malformed { .. } => continue }
+        if path == ".DS_Store" || path.ends_with("/.DS_Store") { continue }
+        out.push(move path)
+    }
+    out
+}
+
+/// Best names first. An empty query lists the shortest paths.
+pub fn find_names(files: Vec<str>, query: str) -> Vec<Hit> {
+    let m = fuzzy.Matcher.new(.Smart)
+    let needle = query.trim().replace(" ", "")
+    let best: Vec<(i64, u64)> = []
+    for i in 0..files.len() {
+        if m.score_only(needle, files[i]) is .Some(whole) {
+            let name = std.path.file_name(files[i]) ?? ""
+            // A match inside the name itself beats one spread over the folders.
+            let score = if m.score_only(needle, name) is .Some(s) { whole + s } else { whole }
+            best.push((score, i))
+        }
+    }
+    best.sort_by { a, b =>
+        if a.0 != b.0 { b.0.cmp(a.0) } else if files[a.1].len() != files[b.1].len() { files[a.1].len().cmp(files[b.1].len()) } else { a.1.cmp(b.1) }
+    }
+    let out: Vec<Hit> = []
+    for k in 0..std.num.min(best.len(), MAX_NAMES) {
+        let path = files[best[k].1].clone()
+        let marks: Vec<u64> = []
+        // Prefer marking the name when it matches on its own.
+        let name = std.path.file_name(path) ?? ""
+        let from = path.len() - name.len()
+        if m.match_indices(needle, name) is .Some(hit) { for p in hit.positions { marks.push(from + p) } } else {
+            if m.match_indices(needle, path) is .Some(hit) { for p in hit.positions { marks.push(p) } }
+        }
+        out.push(Hit { path: move path, marks: move marks })
+    }
+    out
+}
+
+priv fn has_capital(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { return true } }
+    false
+}
+
+/// First match on each line, file after file. The second value is false when `stop` ended it.
+pub fn find_text(root: str, files: Vec<str>, query: str, stop: () -> bool) -> (Vec<Hit>, bool) needs { std.sys.Fs } {
+    let out: Vec<Hit> = []
+    if query.trim().len() < 2 { return (out, true) }
+    let exact = has_capital(query)
+    let buf = std.bytes.Bytes.new()
+    for path in files {
+        if stop() { return (out, false) }
+        buf.clear()
+        let ok = try { std.sys.Fs.read_into(std.path.join(root, path), mut buf)?; true } catch { std.sys.IoError { .. } => false }
+        if !ok || buf.len() > MAX_BYTES { continue }
+        let head = std.num.min(buf.len(), 8192)
+        if std.bytes.count_byte(buf.view_of()[0..head], 0) > 0 { continue }
+        let text = buf.to_str() catch { std.Malformed { .. } => continue }
+        scan(path, text, query, exact, mut out)
+        if out.len() >= MAX_LINES { return (out, true) }
+    }
+    (out, true)
+}
+
+priv fn scan(path: str, text: str, query: str, exact: bool, mut out: Vec<Hit>) {
+    // Lowering ASCII letters keeps every offset.
+    let low = if exact { "" } else { std.text.ascii_lower_str(text) }
+    let hay: view str = if exact { text } else { low }
+    let from: u64 = 0
+    let line: u64 = 0
+    let counted: u64 = 0
+    while from < hay.len() && out.len() < MAX_LINES {
+        let at = hay.find_from(query, from) catch { NotFound {} => return }
+        line += std.bytes.count_byte(text[counted..at], '\n')
+        counted = at
+        let start = at
+        while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
+        let end = at + query.len()
+        while end < text.len() && text.byte(end) != '\n' { end += 1 }
+        from = end + 1
+        if end > start && text.byte(end - 1) == '\r' { end -= 1 }
+        if end < at + query.len() { continue }
+        let lo = if at - start > CUT { std.text.floor_char_boundary(text, at - CUT) } else { start }
+        let hi = if end - at > CUT { std.text.floor_char_boundary(text, at + CUT) } else { end }
+        out.push(Hit {
+            path: path.clone(), is_line: true, line, text: text[lo..std.num.max(hi, at + query.len())].clone()
+            at: at - start, shown: at - lo, len: query.len()
+        })
+    }
+}

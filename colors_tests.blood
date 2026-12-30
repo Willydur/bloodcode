@@ -1,0 +1,31 @@
+namespace bloodcode
+
+priv fn tone_at(c: Colors, b: Buffer, line: u64, at: u64) -> syntax.Tone {
+    for s in c.spans(b, line) { if at >= s.start && at < s.end { return s.tone } }
+    .Plain
+}
+
+test "a block comment colours the lines below and closing it recolours them" {
+    let b = Buffer.new("/* un\ndeux\nlet x = 1\n")
+    let c = Colors.new("a.rs")
+    c.prepare(b, 4)
+    assert tone_at(c, b, 1, 0) == .Comment
+    assert tone_at(c, b, 2, 0) == .Comment
+    b.place(5, false)
+    b.insert(" */")
+    if b.take_edited() is .Some(l) { c.edited(l) }
+    c.prepare(b, 4)
+    assert tone_at(c, b, 2, 0) == .Keyword
+}
+
+test "unknown languages stay plain and long lines are left uncoloured" {
+    assert !Colors.new("notes.txt").active()
+    assert Colors.new("src/Main.TS").active()
+    assert Colors.new("main.go").active()
+    let long = "let a = 1;"
+    while long.len() < 30_000 { long.push(long.clone()) }
+    let b = Buffer.new(move long)
+    let c = Colors.new("a.js")
+    c.prepare(b, 1)
+    assert c.spans(b, 0).is_empty()
+}

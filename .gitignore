@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodcode
+/Bloodcode.app/
+/dist/
+.DS_Store
+/docs/superpowers/

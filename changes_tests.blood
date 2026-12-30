@@ -1,0 +1,85 @@
+namespace bloodcode
+
+priv fn git(dir: str, move args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let all: Vec<str> = ["-C", dir.clone(), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    all.append_move(move args)
+    sh("git", move all)?
+}
+
+/// A repository with one of each: modified, new, deleted, ignored.
+priv fn sample(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$dir/src")?
+    std.sys.Fs.make_dir_all("$dir/build/deep")?
+    std.sys.write_text("$dir/.gitignore", "build/\n*.log\n")?
+    std.sys.write_text("$dir/src/a.txt", "un\ndeux\ntrois\n")?
+    std.sys.write_text("$dir/src/parti.txt", "x\n")?
+    std.sys.write_text("$dir/README.md", "bonjour\n")?
+    std.sys.write_text("$dir/build/deep/o.txt", "o\n")?
+    std.sys.write_text("$dir/trace.log", "o\n")?
+    git(dir, ["init", "-q"])?
+    git(dir, ["add", "."])?
+    git(dir, ["commit", "-q", "-m", "x"])?
+    std.sys.write_text("$dir/src/a.txt", "un\nDEUX\ntrois\n")?
+    std.sys.Fs.remove("$dir/src/parti.txt")?
+    std.sys.write_text("$dir/src/neuf.txt", "n\n")?
+}
+
+test "git marks modified, new, deleted and ignored files" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let g = read_git(t.path())
+        assert g.state is .Ready
+        assert g.mark("src/a.txt") == 'M'
+        assert g.mark("src/neuf.txt") == 'A'
+        assert g.mark("src/parti.txt") == 'D'
+        assert g.mark("README.md") == 0
+        assert g.mark("src") == '*'
+        assert g.ignored("build") && g.ignored("build/deep/o.txt") && g.ignored("trace.log")
+        assert !g.ignored("src/a.txt")
+        assert read_head("${t.path()}/src/a.txt") == .Some("un\ndeux\ntrois\n")
+        assert read_head("${t.path()}/src/parti.txt") == .Some("x\n")
+        assert read_head("${t.path()}/src/neuf.txt") == .Some("")
+        // Opening a subfolder gives paths relative to that subfolder.
+        assert read_git("${t.path()}/src").mark("a.txt") == 'M'
+    }
+}
+
+test "no repository and no commit yet are not errors" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.write_text(t.join("a.txt")?, "a\n")?
+        assert read_git(t.path()).state is .NoRepo
+        assert read_head(t.join("a.txt")?) is .None
+        git(t.path(), ["init", "-q"])?
+        assert read_git(t.path()).mark("a.txt") == 'A'
+        assert read_head(t.join("a.txt")?) == .Some("")
+        // A storage format the library cannot read must not look like a repository of new files.
+        std.sys.Fs.make_dir_all(t.join(".git/reftable")?)?
+        assert read_git(t.path()).state is .Unavailable
+        assert read_head(t.join("a.txt")?) is .None
+    }
+}
+
+test "one changed line gives a removed row then an added row with their numbers" {
+    let rows = diff_rows("un\ndeux\ntrois\n", "un\nDEUX\ntrois\n")
+    assert rows.len() == 4
+    assert rows[0] == DiffRow { kind: .Same, old: 0, new: 0 }
+    assert rows[1] == DiffRow { kind: .Removed, old: 1, new: 1 }
+    assert rows[2] == DiffRow { kind: .Added, old: 2, new: 1 }
+    assert rows[3] == DiffRow { kind: .Same, old: 2, new: 2 }
+}
+
+test "far unchanged lines are folded and equal texts have no rows" {
+    let old = ""
+    for i in 0..100u64 { old.push("ligne $i\n") }
+    let new = old.replace("ligne 50\n", "autre\n")
+    let rows = diff_rows(old, new)
+    assert rows[0] == DiffRow { kind: .Gap(47), old: 0, new: 0 }
+    assert rows.len() == 10
+    assert rows[9].kind == .Gap(46)
+    assert diff_rows(old, old).is_empty()
+    assert diff_rows("", "a\nb").len() == 2
+}

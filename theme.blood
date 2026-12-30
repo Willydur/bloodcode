@@ -1,0 +1,126 @@
+/// Colours, typefaces and the few controls, after OpenCode's web interface (its dark theme).
+/// Its translucent whites are written here as the opaque colour they make on `PANEL`.
+namespace bloodcode
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+pub const GROUND: u32 = 0x080808
+pub const PANEL: u32 = 0x161616
+pub const RAISED: u32 = 0x242424
+pub const HOVER: u32 = 0x242424
+pub const PRESSED: u32 = 0x2d2d2d
+pub const RULE: u32 = 0x292929
+pub const EDGE: u32 = 0x2d2d2d
+pub const EDGE_STRONG: u32 = 0x454545
+
+pub const TEXT: u32 = 0xfafafa
+pub const MUTED: u32 = 0xaeaeae
+pub const FAINT: u32 = 0x808080
+pub const GHOST: u32 = 0x5c5c5c
+
+pub const INFO: u32 = 0x7698fd
+pub const SUCCESS: u32 = 0x6bd586
+pub const DANGER: u32 = 0xf17471
+pub const WARNING: u32 = 0xf2cf76
+
+pub const CARET: u32 = 0xfafafa
+pub const CARET_LINE: u32 = 0x1d1d1d
+pub const SELECTION: u32 = 0x263470
+pub const ADDED_ROW: u32 = 0x1a2919
+pub const ADDED_BAR: u32 = 0x9bcd97
+pub const REMOVED_ROW: u32 = 0x42120b
+pub const REMOVED_BAR: u32 = 0xfc533a
+
+/// OpenCode keeps keywords and comments quiet and lets names, text and values carry the colour.
+pub fn tone_color(t: syntax.Tone) -> u32 {
+    match t {
+        .Keyword | .Comment | .Operator | .Punctuation => 0x787878
+        .StringLit => 0x00ceb9
+        .Function => 0xffba92
+        .Property => 0xff9ae2
+        .Type => 0xecf58c
+        .Number | .Constant | .Info => 0x93e9f6
+        .Parameter => 0xa6a6a6
+        .Addition => ADDED_BAR
+        .Deletion => 0xfaa494
+        _ => 0xf0f0f0
+    }
+}
+
+pub const FACE_TEXT: u8 = 16
+pub const FACE_MEDIUM: u8 = 17
+pub const FACE_CODE: u8 = 18
+pub const FACE_ICONS: u8 = 19
+
+pub fn App.sans(a: App, size: f32) -> ui.Font { ui.Font.sized(size, if a.fonts { FACE_TEXT } else { ui.FACE_REGULAR }) }
+pub fn App.medium(a: App, size: f32) -> ui.Font { ui.Font.sized(size, if a.fonts { FACE_MEDIUM } else { ui.FACE_MEDIUM }) }
+pub fn App.mono(a: App) -> ui.Font { ui.Font.sized(13.0, if a.fonts { FACE_CODE } else { ui.FACE_MONO }) }
+pub fn icon_font(size: f32) -> ui.Font { ui.Font.sized(size, FACE_ICONS) }
+
+pub fn label(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: u32) {
+    v.text(key, text, v.style(ui.Style { font, color: .Some(rgb(color)) }))
+}
+
+/// A 28-point button. The contrast one is the answer most people want.
+pub fn button(a: App, mut v: ui.View<Msg>, key: str, text: str, contrast: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0), radius: 6.0, font: a.medium(13.0), color: .Some(rgb(TEXT))
+        bg: .Some(rgb(if contrast { 0x5c5c5c } else { 0x313131 }))
+        hover_bg: .Some(rgb(if contrast { 0x6b6b6b } else { 0x3d3d3d }))
+        pressed_bg: .Some(rgb(if contrast { 0x505050 } else { 0x464646 }))
+        border_w: 0.5, border: .Some(rgb(if contrast { 0x9a9a9a } else { 0x575757 }))
+    })
+    v.button_styled(key, text, st, move msg)
+}
+
+/// "Code | Diff": the raised half slides to the chosen side.
+pub fn segments(a: App, mut v: ui.View<Msg>) {
+    let half: f32 = 62.0
+    let at = v.spring("segment", if a.mode is .Diff { 1.0 } else { 0.0 }, motion.SNAP)
+    v.stack("segments", ui.Box { w: .Fixed(half * 2.0), h: .Fixed(28.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, half * 2.0, 28.0), fill: rgb(RAISED), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at * half, 0.0, half, 28.0), fill: rgb(PANEL), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE_STRONG) })
+        v.row("items", ui.Box { h: .Fill }) { mut v =>
+            segment(a, mut v, "code", "Code", .Code, half)
+            segment(a, mut v, "diff", "Diff", .Diff, half)
+        }
+    }
+}
+
+priv fn segment(a: App, mut v: ui.View<Msg>, key: str, text: str, m: Mode, w: f32) {
+    let on = a.mode == m
+    let clear = Option<ui.Color>.Some(ui.Color.clear())
+    let box_st = v.style(ui.Style { radius: 6.0, bg: clear, hover_bg: clear, pressed_bg: clear })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify: .Center, style: box_st }) { mut v =>
+        v.on_click(.Show(m))
+        v.text("t", text, v.style(ui.Style { font: a.sans(13.0), color: .Some(rgb(if on { TEXT } else { MUTED })) }))
+    }
+}
+
+/// "bloodcode" in square pixels. `X` is ink, `.` the shaded lower half of a counter.
+priv const PIXELS: [str; 7] = [
+    "X    X              X              X     "
+    "X    X              X              X     "
+    "XXXX X XXXX XXXX XXXX XXXX XXXX XXXX XXXX"
+    "X  X X X  X X  X X  X X    X  X X  X X  X"
+    "X..X X X..X X..X X..X X... X..X X..X XXXX"
+    "X..X X X..X X..X X..X X... X..X X..X X..."
+    "XXXX X XXXX XXXX XXXX XXXX XXXX XXXX XXXX"
+]
+/// Where "code" starts.
+priv const SPLIT: u64 = 22
+priv const PIXEL: f32 = 7.0
+
+pub fn wordmark(mut v: ui.View<Msg>) {
+    v.stack("wordmark", ui.Box { w: .Fixed(41.0 * PIXEL), h: .Fixed(7.0 * PIXEL) }) { mut v =>
+        for y in 0..7u64 {
+            for x in 0..41u64 {
+                let c = PIXELS[y].byte(x)
+                if c == ' ' { continue }
+                let ink: u32 = if x < SPLIT { if c == 'X' { 0x808080 } else { 0x2e2e2e } } else { if c == 'X' { TEXT } else { 0x4b4b4b } }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32() * PIXEL, y.to_f32() * PIXEL, PIXEL, PIXEL), fill: rgb(ink) })
+            }
+        }
+    }
+    v.describe_label("bloodcode")
+}

@@ -1,0 +1,132 @@
+namespace bloodcode
+
+priv fn paths(hits: Vec<Hit>) -> str {
+    let out: Vec<str> = []
+    for h in hits { out.push(h.path.clone()) }
+    std.text.join(out, " ")
+}
+
+test "the file list skips ignored files and .git but keeps dotfiles" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let files = list_files(t.path())
+        files.sort()
+        assert std.text.join(files, " ") == ".gitignore README.md src/a.txt src/neuf.txt"
+    }
+}
+
+test "names match loosely, the file name counting more than its folders" {
+    let files: Vec<str> = ["src/app/tree.blood", "app.blood", "docs/apparence.md", "lib/x.ts"]
+    let hits = find_names(files, "app")
+    assert hits[0].path == "app.blood" && hits.len() == 3
+    assert hits[0].marks == [0, 1, 2]
+    assert paths(find_names(files, "sapptr")) == "src/app/tree.blood"
+    assert find_names(files, "zzz").is_empty()
+    assert find_names(files, "").len() == 4
+}
+
+test "text is found with its line and place, ignoring case unless the query has capitals" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.write_text(t.join("a.txt")?, "un\r\n\tété Bonjour bonjour\nfin")?
+        std.sys.Fs.write(t.join("bin")?, ['b', 'o', 'n', 'j', 'o', 'u', 'r', 0])?
+        let files = list_files(t.path())
+        let (hits, whole) = find_text(t.path(), files, "bonjour") { => false }
+        assert whole && hits.len() == 1
+        assert hits[0].path == "a.txt" && hits[0].line == 1
+        assert hits[0].text == "\tété Bonjour bonjour"
+        assert hits[0].at == 7 && hits[0].len == 7
+        let (exact, _) = find_text(t.path(), files, "Bonjour") { => false }
+        assert exact.len() == 1
+        let (none, _) = find_text(t.path(), files, "BONJOUR") { => false }
+        assert none.is_empty()
+        // A newer query stops this one.
+        let (_, finished) = find_text(t.path(), files, "bonjour") { => true }
+        assert !finished
+    }
+}
+
+test "very long lines are cut around the match, on whole characters" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let long = ""
+        for _i in 0..3000u64 { long.push("é") }
+        std.sys.write_text(t.join("a.txt")?, "${long}cible$long")?
+        let (hits, _) = find_text(t.path(), list_files(t.path()), "cible") { => false }
+        let h = hits[0].text
+        assert h.len() < 600 && h.contains("cible")
+        assert hits[0].at == 6000
+        let shown = hits[0].shown
+        assert h[shown..shown + 5] == "cible"
+    }
+}
+
+test "the palette opens, moves, and goes to the chosen place" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let a = App.new()
+        a.update(.OpenPath(t.path().clone()))
+        a.fx.clear()
+        a.update(.FindOpen)
+        assert a.find.open && a.fx.contains(.FocusFind)
+        a.update(.FindQuery("deux"))
+        let seq = a.find.seq
+        let files = list_files(t.path())
+        // A late answer to an older query is dropped.
+        a.update(.FoundNames(seq - 1, find_names(files, "a")))
+        assert a.find.names.is_empty()
+        a.update(.FoundNames(seq, find_names(files, "deux")))
+        let (hits, _) = find_text(t.path(), files, "deux") { => false }
+        a.update(.FoundLines(seq, hits.clone(), true))
+        assert a.find.lines.len() == 1
+        a.update(.FindGo)
+        assert !a.find.open && a.file.path.ends_with("src/a.txt")
+        assert a.file.buf.selected() == "DEUX"
+        // Choosing a line of the open file keeps its unsaved text.
+        a.update(typed_text("x"))
+        a.update(.FindOpen)
+        a.update(.FoundLines(a.find.seq, hits, true))
+        a.update(.FindGo)
+        assert a.ask is .None && a.dirty()
+    }
+}
+
+test "arrows stay inside the results and closing gives the keyboard back" {
+    let a = App.new()
+    a.tree = Tree.new("/x")
+    provide { std.sys.Host } {
+        a.update(.FindOpen)
+        a.update(.FoundNames(a.find.seq, find_names(["a", "b", "c"], "")))
+        a.update(.FindMove(-1))
+        assert a.find.pick == 0
+        for _i in 0..9u64 { a.update(.FindMove(1)) }
+        assert a.find.pick == 2
+        a.fx.clear()
+        a.update(.FindClose)
+        assert !a.find.open && a.fx.contains(.FocusCode)
+    }
+}
+
+test "a still pointer does not take the choice from the keyboard" {
+    let a = App.new()
+    a.tree = Tree.new("/x")
+    provide { std.sys.Host } {
+        a.update(.FindOpen)
+        a.update(.FoundNames(a.find.seq, find_names(["a", "b", "c"], "")))
+        let over = ui.InputEvent {
+            kind: .Move, x: 50.0, y: FIND_PAD + FIND_ROW * 3.5, rect: ui.Rect.new(0.0, 0.0, 600.0, 300.0), mods: ui.Mods {}, time_ns: 0
+        }
+        a.update(.FindInput(over.clone()))
+        a.update(.FindInput(over.clone()))
+        assert a.find.pick == 0
+        over.x = 60.0
+        a.update(.FindInput(over))
+        assert a.find.pick == 2
+    }
+}

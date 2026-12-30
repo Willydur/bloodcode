@@ -1,0 +1,71 @@
+/// File icons from the bundled icon font. Grey in the tree; the colour shows on the open file.
+namespace bloodcode
+
+pub struct Icon { pub glyph: str, pub color: u32 }
+
+pub const CHEVRON_RIGHT: str = "\u{eab6}"
+pub const CHEVRON_DOWN: str = "\u{eab4}"
+pub const FOLDER_OPEN: str = "\u{eaf7}"
+
+priv const ORANGE: u32 = 0xffa359
+priv const YELLOW: u32 = 0xffd452
+priv const GREEN: u32 = 0x5ecc71
+priv const BLUE: u32 = 0x69b1ff
+priv const CYAN: u32 = 0x68cdf2
+priv const PURPLE: u32 = 0x9d6afb
+priv const PINK: u32 = 0xff678d
+priv const RED: u32 = 0xff6762
+priv const GREY: u32 = 0xaeaeae
+
+pub fn file_icon(name: str) -> Icon {
+    let low = std.text.ascii_lower_str(name)
+    let ext = extension(low)
+    let (glyph, color): (str, u32) = match low {
+        "dockerfile" | "compose.yml" | "docker-compose.yml" => ("\u{e7b0}", BLUE)
+        ".gitignore" | ".gitattributes" | ".gitmodules" => ("\u{e702}", RED)
+        "makefile" | ".env" | ".editorconfig" => ("\u{e615}", GREY)
+        _ => match ext {
+            "blood" => ("\u{f043}", RED)
+            "ts" | "mts" | "cts" => ("\u{e628}", BLUE)
+            "tsx" | "jsx" => ("\u{e7ba}", CYAN)
+            "js" | "mjs" | "cjs" => ("\u{e60c}", YELLOW)
+            "json" | "jsonc" | "json5" => ("\u{e60b}", ORANGE)
+            "md" | "mdx" => ("\u{e73e}", GREEN)
+            "rs" => ("\u{e7a8}", ORANGE)
+            "py" => ("\u{e606}", BLUE)
+            "go" => ("\u{e627}", CYAN)
+            "c" | "h" | "m" => ("\u{e61e}", BLUE)
+            "cpp" | "cc" | "cxx" | "hpp" | "mm" => ("\u{e61d}", BLUE)
+            "swift" => ("\u{e755}", ORANGE)
+            "kt" | "kts" => ("\u{e634}", PURPLE)
+            "java" => ("\u{e738}", ORANGE)
+            "rb" => ("\u{e739}", RED)
+            "php" => ("\u{e73d}", PURPLE)
+            "html" => ("\u{e736}", ORANGE)
+            "css" => ("\u{e749}", PURPLE)
+            "scss" | "sass" => ("\u{e603}", PINK)
+            "vue" => ("\u{e6a0}", GREEN)
+            "svelte" => ("\u{e697}", RED)
+            "sh" | "bash" | "zsh" | "fish" => ("\u{f489}", GREEN)
+            "yml" | "yaml" | "toml" | "ini" | "conf" => ("\u{e615}", GREY)
+            "sql" | "db" | "sqlite" => ("\u{e706}", PURPLE)
+            "lock" => ("\u{f023}", GREY)
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "avif" => ("\u{f1c5}", PINK)
+            "pdf" => ("\u{f1c1}", RED)
+            "zip" | "gz" | "tar" | "xz" | "zst" => ("\u{f1c6}", ORANGE)
+            "txt" | "log" => ("\u{f15c}", GREY)
+            _ => ("\u{ea7b}", GREY)
+        }
+    }
+    Icon { glyph: glyph.clone(), color }
+}
+
+/// What follows the last dot, or the whole name when there is none.
+pub fn extension(name: str) -> str {
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        if name.byte(i) == '.' { return name[i + 1..].clone() }
+    }
+    name.clone()
+}

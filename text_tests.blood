@@ -1,0 +1,160 @@
+namespace bloodcode
+
+priv fn typed(text: str, at: u64) -> Buffer {
+    let b = Buffer.new(text.clone())
+    b.place(at, false)
+    b
+}
+
+test "empty text has one empty line" {
+    let b = Buffer.new("")
+    assert b.line_count() == 1
+    assert b.line(0) == ""
+    b.insert("a\nb")
+    assert b.line_count() == 2 && b.line(1) == "b"
+}
+
+test "a CRLF line hides its carriage return and Enter keeps the ending" {
+    let b = typed("  un\r\ndeux\r\n", 4)
+    assert b.line_count() == 3
+    assert b.line(0) == "  un" && b.line(1) == "deux"
+    b.enter()
+    assert b.text() == "  un\r\n  \r\ndeux\r\n"
+}
+
+test "Enter keeps the indentation of a plain file" {
+    let b = typed("\tx", 2)
+    b.enter()
+    assert b.text() == "\tx\n\t"
+}
+
+test "accents and emoji move as one character" {
+    let b = typed("é👩‍💻e\u{301}z", 0)
+    let steps: u64 = 0
+    while b.caret() < b.text().len() { b.go(.Right, false); steps += 1 }
+    assert steps == 4
+    b.go(.Left, false)
+    b.backspace()
+    assert b.text() == "é👩‍💻z"
+}
+
+test "columns count tabs as four and wide characters as two" {
+    assert col_of("\tab", 1) == 4
+    assert col_of("a\tb", 2) == 4
+    assert col_of("日b", 3) == 2
+    assert byte_at("\tab", 5) == 2
+    assert byte_at("é!", 1) == 2
+    assert byte_at("ab", 99) == 2
+}
+
+test "typing over a selection replaces it and backspace removes it" {
+    let b = typed("bonjour", 0)
+    b.place(3, true)
+    assert b.selected() == "bon"
+    b.insert("B")
+    assert b.text() == "Bjour" && b.caret() == 1
+    b.select_all()
+    b.backspace()
+    assert b.text() == ""
+}
+
+test "undo groups typed letters, redo restores them and dirty follows" {
+    let b = typed("x", 1)
+    assert !b.dirty()
+    b.insert("a"); b.insert("b"); b.insert("c")
+    assert b.text() == "xabc" && b.dirty()
+    b.undo()
+    assert b.text() == "x" && !b.dirty() && b.caret() == 1
+    b.redo()
+    assert b.text() == "xabc" && b.caret() == 4
+    b.mark_saved()
+    assert !b.dirty()
+    b.undo()
+    assert b.dirty()
+}
+
+test "moving the caret starts a new undo group" {
+    let b = typed("", 0)
+    b.insert("a")
+    b.go(.Left, false)
+    b.insert("b")
+    b.undo()
+    assert b.text() == "a"
+}
+
+test "up and down keep the wanted column through a short line" {
+    let b = typed("abcdef\nx\nabcdef", 5)
+    b.go(.Down, false)
+    assert b.caret() == 8
+    b.go(.Down, false)
+    assert b.caret() == 14
+    b.go(.Up, true)
+    assert b.selected() == "\nabcde"
+}
+
+test "word and line movement" {
+    let b = typed("let nom_long = 1", 4)
+    b.go(.WordRight, false)
+    assert b.caret() == 12
+    b.go(.WordLeft, false)
+    assert b.caret() == 4
+    b.go(.LineEnd, false)
+    assert b.caret() == 16
+    b.go(.DocStart, true)
+    assert b.selected().len() == 16
+}
+
+test "Tab indents every selected line and Shift Tab reverts it" {
+    let b = Buffer.new("a\nb\nc")
+    b.place(0, false)
+    b.place(3, true)
+    b.indent()
+    assert b.text() == "    a\n    b\nc"
+    b.outdent()
+    assert b.text() == "a\nb\nc"
+}
+
+test "line starts stay right after edits in the middle" {
+    let b = typed("un\ndeux\ntrois\n", 4)
+    b.insert("1\n2\n3")
+    let fresh = Buffer.new(b.text().to_owned())
+    assert b.line_count() == fresh.line_count()
+    for i in 0..b.line_count() { assert b.line(i) == fresh.line(i) }
+}
+
+test "Shift Tab without a selection keeps the caret and selects nothing" {
+    let b = typed("a\n    foo", 8)
+    b.outdent()
+    assert b.text() == "a\nfoo" && b.caret() == 4 && b.selected() == ""
+}
+
+test "Cmd Backspace never deletes what is after the caret" {
+    let b = typed("    foo", 0)
+    b.delete_to_line_start()
+    assert b.text() == "    foo"
+    b.place(2, false)
+    b.delete_to_line_start()
+    assert b.text() == "  foo"
+    b.place(4, false)
+    b.delete_to_line_start()
+    assert b.text() == "o" && b.caret() == 0
+}
+
+test "Tab on a whole selected line indents it" {
+    let b = Buffer.new("foo\nbar")
+    b.select(0, 4)
+    b.indent()
+    assert b.text() == "    foo\nbar"
+    let c = Buffer.new("foo")
+    c.select(0, 3)
+    c.indent()
+    assert c.text() == "    foo"
+}
+
+test "the widest line counts its tabs" {
+    let b = Buffer.new("\t\tab\nabc")
+    assert b.widest() >= 10
+    b.place(b.text().len(), false)
+    b.insert("0123456789")
+    assert b.widest() >= 13
+}

@@ -1,0 +1,57 @@
+/// Reading and writing one file safely.
+namespace bloodcode
+
+pub const MAX_EDIT_BYTES: u64 = 5_242_880
+priv const MAX_READ_BYTES: u64 = 268_435_456
+
+/// What identifies one version of a file on disk.
+@derive(Copy, Eq, Show)
+pub struct Stamp { pub inode: u64, pub len: u64, pub modified: i64 }
+
+pub enum LoadResult {
+    Loaded { text: str, read_only: bool, stamp: Option<Stamp> }
+    Failed(str)
+}
+
+pub enum SaveResult { Saved(Option<Stamp>), Failed(str) }
+
+/// The file behind `path`, following symbolic links.
+priv fn target(path: str) -> str needs { std.sys.Fs } {
+    std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+}
+
+pub fn stamp(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(target(path)) catch { std.sys.IoError { .. } => return .None }
+    .Some(Stamp { inode: st.inode, len: st.len, modified: st.modified.ns })
+}
+
+pub fn explain(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "le fichier n'existe plus"
+        .Denied => "accès refusé"
+        .IsDir => "c'est un dossier"
+        _ => "erreur du disque ($kind)"
+    }
+}
+
+pub fn load_file(path: str) -> LoadResult needs { std.sys.Fs } {
+    let at = stamp(path)
+    let bytes = std.sys.Fs.read_regular_bounded(target(path), MAX_READ_BYTES) catch {
+        std.sys.IoError { kind, .. } => return .Failed("Impossible d'ouvrir : ${explain(kind)}")
+    }
+    let n = bytes.len()
+    let head = std.num.min(n, 8192)
+    if std.bytes.count_byte(bytes.view_of()[0..head], 0) > 0 { return .Failed("Fichier binaire, pas d'aperçu") }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .Failed("Ce fichier n'est pas en UTF-8, pas d'aperçu") }
+    .Loaded { text: move text, read_only: n > MAX_EDIT_BYTES, stamp: at }
+}
+
+pub fn save_file(path: str, text: str) -> SaveResult needs { std.sys.Fs } {
+    // Replacing a file does not need the right to write to it, so check it here.
+    let st = try { std.sys.Fs.stat(target(path))? } catch { std.sys.IoError { .. } => std.sys.Stat { kind: .File, len: 0, modified: std.time.Timestamp { ns: 0 }, inode: 0, mode: 128 } }
+    if (st.mode & 146) == 0 { return .Failed("Pas enregistré : fichier protégé en écriture") }
+    try {
+        std.sys.Fs.write(target(path), std.bytes.of_str(text))?
+        .Saved(stamp(path))
+    } catch { std.sys.IoError { kind, .. } => .Failed("Pas enregistré : ${explain(kind)}") }
+}

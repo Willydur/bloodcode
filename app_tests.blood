@@ -1,0 +1,373 @@
+namespace bloodcode
+
+priv const CW: f32 = 8.0
+
+priv fn event(move kind: ui.InputKind, mods: ui.Mods) -> Msg {
+    .Code(ui.InputEvent { kind: move kind, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 600.0, 400.0), mods, time_ns: 0 }, CW)
+}
+
+priv fn mouse(move kind: ui.InputKind, line: u64, col: u64, shift: bool) -> Msg {
+    let x = gutter_width(1, CW) + col.to_f32() * CW + 1.0
+    let y = line.to_f32() * LINE_H + 4.0
+    .Code(ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 600.0, 400.0), mods: ui.Mods { shift }, time_ns: 0 }, CW)
+}
+
+priv fn typed_text(text: str) -> Msg { event(.Text { text: text.clone() }, ui.Mods {}) }
+priv fn cmd(ch: u32) -> Msg { event(.Key { key: .Char { ch }, repeat: false }, ui.Mods { cmd: true }) }
+priv fn press(key: ui.KeyIn) -> Msg { event(.Key { key, repeat: false }, ui.Mods {}) }
+
+priv fn text_of(a: App) -> str {
+    a.file.buf.text().to_owned()
+}
+
+/// An app showing one file named a.txt.
+priv fn showing(dir: str, text: str) -> App needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(dir, "a.txt")
+    std.sys.write_text(path, text)?
+    let a = App.new()
+    a.update(.Resize(900.0, 436.0))
+    a.update(.OpenPath(move path))
+    a.fx.clear()
+    a
+}
+
+test "typing, accents, Enter and Tab edit the text; the diff view ignores typing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "")?
+        a.update(event(.Composing { text: "^", caret: 1 }, ui.Mods {}))
+        assert a.compose == "^" && text_of(a) == ""
+        a.update(event(.Composing { text: "", caret: 0 }, ui.Mods {}))
+        a.update(typed_text("ê"))
+        a.update(press(.Space))
+        a.update(typed_text("{"))
+        a.update(press(.Enter))
+        a.update(press(.Tab))
+        assert text_of(a) == "ê {\n    "
+        a.update(.Show(.Diff))
+        a.update(typed_text("x"))
+        a.update(press(.Backspace))
+        assert text_of(a) == "ê {\n    "
+    }
+}
+
+test "dragging selects, Shift click extends, copy cut and paste go through the clipboard" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "bonjour\nmonde\n")?
+        a.update(mouse(.Down { button: .Left, clicks: 1 }, 0, 3, false))
+        a.update(mouse(.Move, 1, 2, false))
+        a.update(mouse(.Up { button: .Left }, 1, 2, false))
+        a.update(mouse(.Move, 1, 5, false))
+        a.update(cmd('c'))
+        assert a.fx.len() == 1 && a.fx[0] is .Copy("jour\nmo")
+        a.update(mouse(.Down { button: .Left, clicks: 1 }, 0, 0, false))
+        a.update(mouse(.Up { button: .Left }, 0, 0, false))
+        a.update(mouse(.Down { button: .Left, clicks: 1 }, 0, 3, true))
+        a.fx.clear()
+        a.update(cmd('x'))
+        assert text_of(a) == "jour\nmonde\n" && a.fx[0] is .Copy("bon")
+        a.update(.Pasted("A\nB"))
+        assert text_of(a) == "A\nBjour\nmonde\n"
+        a.update(cmd('z'))
+        a.update(cmd('z'))
+        assert text_of(a) == "bonjour\nmonde\n"
+        a.update(mouse(.Down { button: .Left, clicks: 2 }, 1, 2, false))
+        a.fx.clear()
+        a.update(cmd('c'))
+        assert a.fx[0] is .Copy("monde")
+    }
+}
+
+test "the caret stays on screen and scrolling stops at the edges" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let text = ""
+        for i in 0..200u64 { text.push("ligne $i\n") }
+        let a = showing(t.path(), text)?
+        a.update(event(.Key { key: .Down, repeat: false }, ui.Mods { cmd: true }))
+        assert a.top > 0.0 && a.top + 400.0 >= 201.0 * LINE_H
+        a.update(event(.Wheel { dx: 0.0, dy: 99999.0, precise: true }, ui.Mods {}))
+        assert a.top <= 201.0 * LINE_H
+        a.update(event(.Wheel { dx: 0.0, dy: -99999.0, precise: true }, ui.Mods {}))
+        assert a.top == 0.0
+        // One notch of a plain mouse wheel already arrives in points.
+        a.update(event(.Wheel { dx: 0.0, dy: 40.0, precise: false }, ui.Mods {}))
+        assert a.top == 40.0
+        a.update(press(.Left))
+        assert a.top > 0.0
+    }
+}
+
+test "saving writes the file, a failed save keeps the text and says so" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join("d")?)?
+        let dir = t.join("d")?
+        let a = showing(dir, "a\r\nb")?
+        a.update(typed_text("é"))
+        assert a.dirty()
+        a.update(.Save)
+        assert !a.dirty() && std.sys.Fs.read_text("$dir/a.txt")? == "éa\r\nb"
+        a.update(typed_text("!"))
+        sh("chmod", ["555", dir.clone()])?
+        a.update(.Save)
+        sh("chmod", ["755", dir.clone()])?
+        assert a.dirty() && a.notice.contains("Pas enregistré")
+        assert text_of(a) == "é!a\r\nb" && std.sys.Fs.read_text("$dir/a.txt")? == "éa\r\nb"
+    }
+}
+
+test "a change on disk reloads a clean file and asks when there are edits" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "un")?
+        let path = t.join("a.txt")?
+        std.sys.write_text(path, "deux!")?
+        a.update(.Disk)
+        assert text_of(a) == "deux!" && a.ask is .None
+        a.update(typed_text("x"))
+        std.sys.write_text(path, "trois!!")?
+        a.update(.Disk)
+        assert a.ask is .Some(_) && text_of(a) == "xdeux!"
+        // Cancel does not nag again for the same version, but saving still asks.
+        a.update(.Answer(.Cancel))
+        a.update(.Disk)
+        assert a.ask is .None
+        a.update(.Save)
+        assert a.ask is .Some(_) && std.sys.Fs.read_text(path)? == "trois!!"
+        a.update(.Answer(.Keep))
+        assert std.sys.Fs.read_text(path)? == "xdeux!" && !a.dirty()
+        // Reload drops the edits.
+        a.update(typed_text("y"))
+        std.sys.write_text(path, "quatre")?
+        a.update(.Disk)
+        a.update(.Answer(.Reload))
+        assert text_of(a) == "quatre" && !a.dirty()
+    }
+}
+
+test "a file removed from disk keeps its text and can be saved again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "garde moi")?
+        std.sys.Fs.remove(t.join("a.txt")?)?
+        a.update(.Disk)
+        assert text_of(a) == "garde moi" && a.dirty()
+        a.update(.Save)
+        assert std.sys.Fs.read_text(t.join("a.txt")?)? == "garde moi" && !a.dirty()
+    }
+}
+
+test "leaving with unsaved text asks, and each answer does what it says" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "un")?
+        let other = t.join("b.txt")?
+        std.sys.write_text(other, "autre")?
+        a.update(typed_text("x"))
+        a.update(.OpenPath(other.clone()))
+        assert a.ask is .Some(_) && text_of(a) == "xun"
+        a.update(.Answer(.Cancel))
+        assert a.ask is .None && text_of(a) == "xun" && a.dirty()
+        a.update(.OpenPath(other.clone()))
+        a.update(.Answer(.Save))
+        assert text_of(a) == "autre" && std.sys.Fs.read_text(t.join("a.txt")?)? == "xun"
+        a.update(typed_text("z"))
+        a.fx.clear()
+        a.update(.Quit)
+        assert a.fx.is_empty() && a.ask is .Some(_)
+        // Typing behind the question changes nothing.
+        a.update(typed_text("w"))
+        assert text_of(a) == "zautre"
+        a.update(.Answer(.Discard))
+        assert a.fx.contains(.Quit)
+        assert std.sys.Fs.read_text(other)? == "autre"
+    }
+}
+
+test "the diff compares unsaved text with the last commit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "un\ndeux\n")?
+        a.update(.Show(.Diff))
+        assert a.row_count() == 0
+        a.update(.Head(t.join("a.txt")?, .Some("un\ndeux\n")))
+        assert a.row_count() == 0
+        a.update(.Show(.Code))
+        a.update(typed_text("x"))
+        a.update(.Show(.Diff))
+        assert a.row_count() == 3 && a.file.added == 1 && a.file.removed == 1
+        // An answer about another file is ignored.
+        a.update(.Head("/ailleurs", .Some("")))
+        assert a.row_count() == 3
+    }
+}
+
+test "a folder shows its tree; a click unfolds or opens; a deleted file opens on its diff" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let a = App.new()
+        a.update(.Resize(900.0, 436.0))
+        a.update(.OpenPath(t.path().clone()))
+        assert a.fx.contains(.ReadGit)
+        a.update(.Git(read_git(t.path())))
+        a.update(.PickItem(1))
+        assert !a.shows()
+        a.update(.PickItem(2))
+        assert text_of(a) == "un\nDEUX\ntrois\n"
+        a.update(.PickItem(4))
+        assert a.mode is .Diff
+        a.update(.Head(t.join("src/parti.txt")?, .Some("x\n")))
+        assert a.row_count() == 1
+        assert !a.dirty()
+    }
+}
+
+test "drawing a file, its diff and a question does not fail" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "let é = \"日本\"\n\tfin")?
+        let w = ui.Scene.open<Msg>(64, 900.0, 436.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        a.update(typed_text("x"))
+        a.update(.Head(t.join("a.txt")?, .Some("un\n")))
+        a.update(.Show(.Diff))
+        a.update(.Quit)
+        w.invalidate()
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        assert a.ask is .Some(_)
+    }
+}
+
+test "a kept version stays unsaved even after undo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for choice in [Answer.Keep, Answer.Cancel] {
+            let a = showing(t.path(), "un")?
+            a.update(typed_text("x"))
+            std.sys.write_text(t.join("a.txt")?, "trois")?
+            a.update(.Disk)
+            a.update(.Answer(choice))
+            a.update(cmd('z'))
+            assert text_of(a) == "un" && a.dirty()
+            a.update(.Quit)
+            assert a.ask is .Some(_)
+        }
+    }
+}
+
+test "a reload that fails does not quit" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "un")?
+        a.update(typed_text("x"))
+        std.sys.write_text(t.join("a.txt")?, "trois")?
+        a.update(.Quit)
+        a.update(.Answer(.Save))
+        assert a.ask is .Some(_)
+        std.sys.Fs.write(t.join("a.txt")?, [0, 1, 2])?
+        a.fx.clear()
+        a.update(.Answer(.Reload))
+        assert !a.fx.contains(.Quit) && text_of(a) == "xun" && a.dirty()
+    }
+}
+
+test "a file that disappears and comes back is reloaded without a question" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = showing(t.path(), "un")?
+        std.sys.Fs.remove(t.join("a.txt")?)?
+        a.update(.Disk)
+        a.update(.Disk)
+        assert a.dirty()
+        std.sys.write_text(t.join("a.txt")?, "revenu")?
+        a.update(.Disk)
+        assert a.ask is .None && text_of(a) == "revenu" && !a.dirty() && a.notice == ""
+    }
+}
+
+test "opening a deleted file still works after a question" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let a = App.new()
+        a.update(.OpenPath(t.path().clone()))
+        a.update(.Git(read_git(t.path())))
+        a.update(.PickItem(1))
+        a.update(.PickItem(2))
+        a.update(typed_text("x"))
+        a.update(.PickItem(4))
+        assert a.ask is .Some(_)
+        a.update(.Answer(.Discard))
+        assert a.mode is .Diff && a.file.path.ends_with("parti.txt")
+    }
+}
+
+priv fn click(n: u64, clicks: u32) -> Msg {
+    .Side(ui.InputEvent {
+        kind: .Down { button: .Left, clicks }, x: 20.0, y: 10.0 + n.to_f32() * ITEM_H
+        rect: ui.Rect.new(0.0, 0.0, 240.0, 400.0), mods: ui.Mods {}, time_ns: 0
+    })
+}
+
+test "a double click keeps a folder open and the open file keeps its undo" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        sample(t.path())?
+        let a = App.new()
+        a.update(.OpenPath(t.path().clone()))
+        a.update(.Git(read_git(t.path())))
+        a.update(click(1, 1))
+        a.update(click(1, 2))
+        assert a.tree.items[1].open
+        a.update(click(2, 1))
+        a.update(typed_text("x"))
+        a.update(.Save)
+        a.update(click(2, 1))
+        a.update(cmd('z'))
+        assert text_of(a) == "un\nDEUX\ntrois\n"
+    }
+}
+
+test "the caret at the end of a line full of tabs is on screen" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let line = "\t\t\t\t\t\t\t\t"
+        for _i in 0..120u64 { line.push("x") }
+        let a = showing(t.path(), line)?
+        a.focused = true
+        a.update(event(.Key { key: .Right, repeat: false }, ui.Mods { cmd: true }))
+        let .Some(at) = a.caret_rect() else { assert false; return }
+        assert at.x < 900.0
+    }
+}
+
+test "only files the folder does not cover are checked on a timer" {
+    let a = App.new()
+    assert !a.needs_timer()
+    a.file.path = "/x/seul.txt"
+    assert a.needs_timer()
+    a.tree = Tree.new("/x")
+    assert !a.needs_timer()
+    a.file.path = "/xy/ailleurs.txt"
+    assert a.needs_timer()
+}

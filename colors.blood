@@ -1,0 +1,60 @@
+/// Syntax colours for one text. Keeps the lexer state at the start of each line already read, so
+/// an edit only recolours what is below it, and only as far as the screen shows.
+namespace bloodcode
+
+/// Longer lines (minified files) are shown without colours to keep scrolling smooth.
+priv const MAX_COLOR_LINE: u64 = 10_000
+
+pub struct Colors {
+    priv first: syntax.Lexer
+    priv at_line: Vec<syntax.Lexer>
+}
+
+priv fn language(path: str) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? path)
+    let ext = extension(name)
+    match ext {
+        // `syntax` has no lexer for these; its generic one still finds comments, text and numbers.
+        "go" | "java" | "cs" | "php" | "rb" | "dart" | "scala" | "zig" => "generic"
+        _ => ext
+    }
+}
+
+pub fn Colors.new(path: str) -> Colors {
+    let first = syntax.start(language(path))
+    Colors { first, at_line: [first] }
+}
+
+pub fn Colors.active(c: Colors) -> bool { !(c.first.language is .Plain) }
+
+/// Forgets the states below a changed line.
+pub fn Colors.edited(mut c: Colors, line: u64) {
+    if c.at_line.len() > line + 1 { c.at_line.truncate(line + 1) }
+}
+
+/// Reads as far as line `until`, so `spans` can answer for every line before it.
+pub fn Colors.prepare(mut c: Colors, b: Buffer, until: u64) {
+    if !c.active() { return }
+    let stop = std.num.min(until, b.line_count())
+    let out: Vec<syntax.Span> = []
+    while c.at_line.len() < stop {
+        let line = c.at_line.len() - 1
+        let lexer = c.at_line[line]
+        let text: view str = b.line(line)
+        if text.len() <= MAX_COLOR_LINE {
+            out.clear()
+            syntax.lex_line(mut lexer, text, mut out)
+        }
+        c.at_line.push(lexer)
+    }
+}
+
+pub fn Colors.spans(c: Colors, b: Buffer, line: u64) -> Vec<syntax.Span> {
+    let out: Vec<syntax.Span> = []
+    if !c.active() || line >= c.at_line.len() || line >= b.line_count() { return out }
+    let text: view str = b.line(line)
+    if text.len() > MAX_COLOR_LINE { return out }
+    let lexer = c.at_line[line]
+    syntax.lex_line(mut lexer, text, mut out)
+    out
+}

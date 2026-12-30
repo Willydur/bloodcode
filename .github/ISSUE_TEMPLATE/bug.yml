@@ -1,0 +1,24 @@
+name: Bug
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do, and what happened?
+      description: Steps that show the problem. English or French.
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes: { label: What did you expect? }
+  - type: input
+    id: system
+    attributes:
+      label: Bloodcode and macOS versions
+      placeholder: Bloodcode 0.1.0, macOS 15.5, Apple Silicon
+    validations: { required: true }
+  - type: checkboxes
+    id: loss
+    attributes:
+      label: Lost text
+      options: [{ label: I lost text or a file was saved wrongly }]

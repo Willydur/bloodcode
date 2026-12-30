@@ -1,0 +1,145 @@
+/// Bloodcode's window: `bloodcode [folder or file]`.
+namespace bloodcode
+
+priv fn title(a: App) -> str {
+    let folder = if a.has_tree() { std.path.file_name(a.tree.root) ?? a.tree.root.clone() } else { "" }
+    if !a.shows() { return if folder.is_empty() { "Bloodcode" } else { move folder } }
+    let name = std.path.file_name(a.file.path) ?? ""
+    if folder.is_empty() { name } else { "$name — $folder" }
+}
+
+priv fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, title(a), ui.app.WindowSpec { kind: .Standard {
+        initial_size: ui.Size { w: 1000.0, h: 700.0 }, min: .Some(ui.Size { w: 520.0, h: 300.0 }), close: .Ask
+    } })
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    sh.on_change { i => .Resize(i.w, i.h) }
+    if a.needs_timer() { sh.every("disk", std.time.millis(1500), .Disk) }
+}
+
+priv fn choose_file() -> Option<str> needs { ui.desktop.Host } {
+    let opts = ui.desktop.OpenFileOptions { can_choose_directories: true, prompt: .Some("Ouvrir") }
+    let picked = ui.desktop.open_files(opts) catch { _ => return .None }
+    if picked is .Some(p) { p.get_cloned(0) } else { .None }
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } { std.path.resolve(path) catch { std.sys.IoError { .. } => path.clone() } }
+
+/// Registers the typefaces shipped beside the program, or in `Resources` of the application.
+/// All or nothing: a missing one leaves the system's typefaces in place.
+priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost, std.sys.Fs, std.os.Libc } {
+    let program = std.os.self_path() catch { std.os.Errno { .. } => return false }
+    let here = std.path.parent(program) ?? "/"
+    for dir in ["$here/../Resources/fonts", "$here/assets/fonts"] {
+        let set = ui.app.FontSet.new()
+        let whole = true
+        for f in [(FACE_TEXT, "InterUI-Text.ttf"), (FACE_MEDIUM, "InterUI-Medium.ttf"), (FACE_CODE, "OpenMono-Regular.ttf"), (FACE_ICONS, "OpenMono-Icons.ttf")] {
+            let path = "$dir/${f.1}"
+            if !(std.sys.Fs.exists(path) ?? false) { whole = false }
+            set.add(f.0, path)
+        }
+        if whole { r.set_fonts(move set); return true }
+    }
+    false
+}
+
+priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.sync.Channel<str>, queries: std.sync.Channel<Query>, done: std.sync.Channel<Done>, handle: std.sync.Atomic<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+    let a = App.new()
+    a.fonts = load_fonts(mut r)
+    let watched = ""
+    let ime: Option<ui.Rect> = .None
+    let ime_known = false
+    if move start is .Some(p) { a.update(.OpenPath(absolute(p))) }
+    while r.next(mut a, { a, mut sh => shell(a, mut sh) }, { _, a, mut v => draw(a, mut v) }, { mut a, move msg, mut _cmds => a.update(move msg) }) {
+        if !r.is_open(ui.app.MAIN) { return 2 }
+        let host = r.window_handle(ui.app.MAIN)
+        handle.store(host, .Release)
+        // Answers from the workers.
+        loop {
+            let got = done.try_recv()
+            let .Ok(d) = got else { break }
+            let msg: Msg = match d {
+                .Git(root, info) => { if root != a.tree.root { continue }; .Git(info.clone()) }
+                .Head(path, old) => .Head(path.clone(), old.clone())
+                .Disk => .Disk
+                .Names(seq, hits) => .FoundNames(seq, hits.clone())
+                .Lines(seq, hits, whole) => .FoundLines(seq, hits.clone(), whole)
+            }
+            let _ = r.send(mut a, ui.app.MAIN, move msg) { mut a, move msg, mut _cmds => a.update(move msg) }
+        }
+        // What the app asked for. An answer can ask for more, hence the outer loop.
+        while !a.fx.is_empty() {
+            let todo = std.mem.replace(mut a.fx, [])
+            for fx in todo {
+                let reply: Option<Msg> = match fx {
+                    .Copy(text) => { let _ = ui.engine.host_clipboard_write(host, text); .None }
+                    .Paste => if ui.engine.host_clipboard_read(host) is .Some(text) { .Some(.Pasted(text.clone())) } else { .None }
+                    .OpenDialog => if choose_file() is .Some(path) { .Some(.OpenPath(path.clone())) } else { .None }
+                    .FocusCode => { let _ = r.send(mut a, ui.app.MAIN, .Resize(a.w, a.h)) { mut a, move msg, mut cmds => a.update(move msg); cmds.focus(code_id()) }; .None }
+                    .FocusFind => { let _ = r.send(mut a, ui.app.MAIN, .Resize(a.w, a.h)) { mut a, move msg, mut cmds => a.update(move msg); cmds.focus(find_id()) }; .None }
+                    .Search { seq, query, fresh } => { let _ = queries.try_send(Query { root: a.tree.root.clone(), seq, text: query.clone(), fresh }); .None }
+                    .ReadGit => { let _ = jobs.try_send(.Status(a.tree.root.clone())); .None }
+                    .ReadHead(path) => { let _ = jobs.try_send(.HeadOf(path.clone())); .None }
+                    .Quit => { r.request_quit(); .None }
+                }
+                if move reply is .Some(msg) {
+                    let _ = r.send(mut a, ui.app.MAIN, move msg) { mut a, move msg, mut _cmds => a.update(move msg) }
+                }
+            }
+        }
+        if a.tree.root != watched { watched = a.tree.root.clone(); let _ = roots.try_send(watched.clone()) }
+        let _ = r.with_window(ui.app.MAIN) { mut sh =>
+            let _ = sh.set_cursor(if a.over_text && a.ask is .None { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+        }
+        // Without this, accents and Option characters (`{ [ ] }` on a French keyboard) are not text.
+        let want = a.caret_rect()
+        // The search field looks after its own accents. The text area says so at every turn: the
+        // toolkit switches them off a moment after that field closes.
+        if a.find.open { ime = .None; ime_known = true } else if want is .Some(_) || !ime_known || want != ime {
+            ime_known = true
+            ime = want
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                let _ = sh.set_ime_cursor(if want is .Some(at) { ui.ImeCursor.at(at, 0, 0) } else { ui.ImeCursor.inactive() })
+            }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Wake } {
+        let args = std.os.args()
+        let start: Option<str> = args.get_cloned(0)
+        if start is .Some(p) {
+            if p == "--help" || p == "-h" { std.sys.Stdio.eprintln("bloodcode [dossier ou fichier]"); return 0 }
+        }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let roots = std.sync.Channel.unbounded<str>()
+        let queries = std.sync.Channel.unbounded<Query>()
+        let done = std.sync.Channel.unbounded<Done>()
+        let handle = std.sync.Atomic.new<u64>(0)
+        let code: u8 = 0
+        scope {
+            let git = fork { git_worker(jobs, done, handle) }
+            let finder = fork { search_worker(queries, done, handle) }
+            let disk = fork { watch_worker(roots, done, handle) }
+            code = window(move start, jobs, roots, queries, done, handle)
+            handle.store(0, .Release)
+            std.sync.Channel.close(jobs)
+            std.sync.Channel.close(roots)
+            std.sync.Channel.close(queries)
+            git.join_ok()
+            finder.join_ok()
+            disk.join_ok()
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move roots)
+        std.sync.Channel.release(move queries)
+        std.sync.Channel.release(move done)
+        code
+    }
+}

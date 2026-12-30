@@ -1,0 +1,10 @@
+name: Idea
+description: Suggest an improvement or a language to colour
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: The need first; a solution is welcome too. English or French.
+    validations: { required: true }

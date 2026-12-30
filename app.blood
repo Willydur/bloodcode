@@ -1,0 +1,733 @@
+/// What the window shows and how it reacts. Touches the disk only through `std.sys.Fs`; everything
+/// else the window must do (clipboard, dialogs, git) is asked for in `fx`.
+namespace bloodcode
+
+pub const LINE_H: f32 = 20.0
+/// The window's own bar, on the darkest ground, above the panel.
+pub const TITLE_H: f32 = 36.0
+/// Space around the panel.
+pub const INSET: f32 = 8.0
+/// The bars inside the panel, above the tree and above the text.
+pub const BAR_H: f32 = 48.0
+pub const SIDE_W: f32 = 260.0
+pub const ITEM_H: f32 = 28.0
+
+@derive(Copy, Eq)
+pub enum Mode { Code, Diff }
+
+@derive(Copy, Eq)
+pub enum Answer { Save, Discard, Cancel, Reload, Keep }
+
+pub enum Msg {
+    /// Input on the text area, with the width of one character.
+    Code(ui.InputEvent, f32)
+    Side(ui.InputEvent)
+    PickItem(u64)
+    OpenPath(str)
+    Show(Mode)
+    Save
+    Quit
+    Answer(Answer)
+    AskOpen
+    Pasted(str)
+    Resize(f32, f32)
+    /// Something changed on disk.
+    Disk
+    Git(GitInfo)
+    Head(str, Option<str>)
+    FindOpen
+    FindClose
+    FindQuery(str)
+    /// Moves the chosen result up or down.
+    FindMove(i64)
+    /// Opens the chosen result, or the one clicked.
+    FindGo
+    FindInput(ui.InputEvent)
+    /// Answers, with the number of the query they belong to.
+    FoundNames(u64, Vec<Hit>)
+    FoundLines(u64, Vec<Hit>, bool)
+}
+
+/// Work for the window or the git worker.
+@derive(Eq)
+pub enum Fx { Copy(str), Paste, OpenDialog, FocusCode, FocusFind, Search { seq: u64, query: str, fresh: bool }, ReadGit, ReadHead(str), Quit }
+
+/// What to do once unsaved text is dealt with.
+pub enum Next { Nothing, Open(str), OpenAt(str, Hit), OpenDeleted(str), Leave }
+
+pub enum Ask { Unsaved(Next), DiskChanged { saving: bool, next: Next } }
+
+pub struct File {
+    pub path: str
+    pub buf: Buffer
+    pub colors: Colors
+    pub read_only: bool
+    /// The version on disk this text comes from.
+    priv stamp: Option<Stamp>
+    /// A newer version on disk the user already chose to ignore for now.
+    priv seen: Option<Stamp> = .None
+    /// No longer on disk: its text is only here.
+    priv gone: bool = false
+    /// The user kept this text over a newer version on disk, so it is unsaved whatever undo does.
+    priv apart: bool = false
+    pub old: Option<Buffer> = .None
+    /// Whether git has answered about this file yet.
+    pub old_known: bool = false
+    pub old_colors: Colors
+    pub rows: Vec<DiffRow> = []
+    /// Lines added and removed since the last commit.
+    pub added: u64 = 0
+    pub removed: u64 = 0
+}
+
+/// The search palette.
+pub struct Find {
+    pub open: bool = false
+    pub query: str = ""
+    /// Number of the last query sent; answers to older ones are dropped.
+    pub seq: u64 = 0
+    pub names: Vec<Hit> = []
+    pub lines: Vec<Hit> = []
+    pub busy: bool = false
+    /// Index over names, then lines.
+    pub pick: u64 = 0
+    pub top: f32 = 0.0
+    /// Where the pointer was last seen; the palette can open under a pointer nobody is moving.
+    priv mouse: Option<(f32, f32)> = .None
+}
+
+pub fn Find.count(f: Find) -> u64 { f.names.len() + f.lines.len() }
+
+/// What each row of the palette shows.
+@derive(Copy, Eq)
+pub enum FindRow { Names, Lines, Result(u64) }
+
+pub fn Find.rows(f: Find) -> Vec<FindRow> {
+    let out: Vec<FindRow> = []
+    if !f.names.is_empty() { out.push(.Names) }
+    for i in 0..f.names.len() { out.push(.Result(i)) }
+    if !f.lines.is_empty() { out.push(.Lines) }
+    for i in 0..f.lines.len() { out.push(.Result(f.names.len() + i)) }
+    out
+}
+
+pub const FIND_ROW: f32 = 30.0
+pub const FIND_BAR: f32 = 48.0
+pub const FIND_W: f32 = 640.0
+/// Space above the first row and under the last.
+pub const FIND_PAD: f32 = 6.0
+
+/// Height of the results, up to what the window leaves.
+pub fn App.find_h(a: App) -> f32 {
+    let all = a.find.rows().len().to_f32() * FIND_ROW + FIND_PAD * 2.0
+    std.num.clamp(all, 0.0, std.num.clamp(a.h - 220.0, FIND_ROW * 3.0, FIND_ROW * 14.0))
+}
+
+pub struct App {
+    pub find: Find = Find {}
+    pub tree: Tree
+    pub git: GitInfo = GitInfo {}
+    pub file: File
+    pub mode: Mode = .Code
+    pub ask: Option<Ask> = .None
+    pub notice: str = ""
+    pub fx: Vec<Fx> = []
+    pub w: f32 = 1000.0
+    pub h: f32 = 700.0
+    pub top: f32 = 0.0
+    pub left: f32 = 0.0
+    pub side_top: f32 = 0.0
+    pub hover: Option<u64> = .None
+    pub focused: bool = false
+    /// The pointer is over the text, for the I-beam.
+    pub over_text: bool = false
+    /// Accent being composed, not yet part of the text.
+    pub compose: str = ""
+    pub cw: f32 = 8.0
+    /// The bundled typefaces are loaded; otherwise the system's are used.
+    pub fonts: bool = false
+    pub dragging: bool = false
+}
+
+priv const LIVE_DIFF_BYTES: u64 = 1_048_576
+
+pub fn App.new() -> App { App { file: File.none(), tree: Tree.new("") } }
+
+priv fn File.none() -> File {
+    File { path: "", buf: Buffer.new(""), colors: Colors.new(""), read_only: true, stamp: .None, old_colors: Colors.new("") }
+}
+
+/// Whether a file is open.
+pub fn App.shows(a: App) -> bool { !a.file.path.is_empty() }
+/// Whether a folder is open.
+pub fn App.has_tree(a: App) -> bool { !a.tree.root.is_empty() }
+
+pub fn App.dirty(a: App) -> bool {
+    if a.shows() { !a.file.read_only && (a.file.buf.dirty() || a.file.gone || a.file.apart) } else { false }
+}
+
+/// The folder's watcher does not see a file outside it: that one is looked at now and then.
+pub fn App.needs_timer(a: App) -> bool { a.shows() && !(a.has_tree() && a.file.path.starts_with("${a.tree.root}/")) }
+
+pub fn App.view_h(a: App) -> f32 { std.num.max(a.h - TITLE_H - BAR_H - INSET, LINE_H) }
+/// Width of the text area, line numbers included.
+pub fn App.view_w(a: App) -> f32 { std.num.max(a.w - INSET * 2.0 - a.side_w(), 1.0) }
+pub fn App.side_w(a: App) -> f32 { if a.has_tree() { SIDE_W } else { 0.0 } }
+
+pub fn App.row_count(a: App) -> u64 {
+    if !a.shows() { return 0 }
+    match a.mode { .Code => a.file.buf.line_count(), .Diff => a.file.rows.len() }
+}
+
+pub fn gutter_width(lines: u64, cw: f32) -> f32 {
+    let digits: u64 = 3
+    let n = lines
+    while n >= 1000 { digits += 1; n /= 10 }
+    digits.to_f32() * cw + 28.0
+}
+
+pub fn App.gutter(a: App) -> f32 {
+    if !a.shows() { return 0.0 }
+    let old: u64 = if a.file.old is .Some(o) { o.line_count() } else { 0 }
+    gutter_width(std.num.max(a.file.buf.line_count(), old), a.cw)
+}
+
+/// Rows on screen: the first one and the one after the last.
+pub fn App.visible_rows(a: App) -> (u64, u64) {
+    let first = (a.top / LINE_H).to_u64()
+    (first, std.num.min(first + (a.view_h() / LINE_H).to_u64() + 2, a.row_count()))
+}
+
+priv fn clamp_scroll(mut a: App) {
+    let rows = a.row_count().to_f32() * LINE_H
+    let max_top = std.num.max(rows + LINE_H * 3.0 - a.view_h(), 0.0)
+    a.top = std.num.clamp(a.top, 0.0, max_top)
+    let longest = a.file.buf.widest()
+    if a.file.old is .Some(o) { if a.mode is .Diff { longest = std.num.max(longest, o.widest()) } }
+    let room = a.view_w() - a.gutter()
+    a.left = std.num.clamp(a.left, 0.0, std.num.max((longest + 12).to_f32() * a.cw - room, 0.0))
+    if a.has_tree() {
+        let all = a.tree.items.len().to_f32() * ITEM_H + 12.0
+        a.side_top = std.num.clamp(a.side_top, 0.0, std.num.max(all - a.view_h(), 0.0))
+    }
+}
+
+/// Scrolls just enough to see the caret.
+priv fn reveal(mut a: App) {
+    if !a.shows() { return }
+    let (line, col) = a.file.buf.caret_cell()
+    let y = line.to_f32() * LINE_H
+    let h = a.view_h()
+    if y < a.top { a.top = y } else if y + LINE_H > a.top + h { a.top = y + LINE_H - h }
+    let x = col.to_f32() * a.cw
+    let room = std.num.max(a.view_w() - a.gutter() - 4.0 * a.cw, a.cw)
+    if x < a.left { a.left = x } else if x > a.left + room { a.left = x - room }
+}
+
+/// Where the caret is in the window, for the system's accent and input panels.
+pub fn App.caret_rect(a: App) -> Option<ui.Rect> {
+    if !(a.mode is .Code) || !(a.ask is .None) || !a.focused { return .None }
+    if !a.shows() { return .None }
+    let (line, col) = a.file.buf.caret_cell()
+    .Some(ui.Rect.new(
+        INSET + a.side_w() + a.gutter() + col.to_f32() * a.cw - a.left,
+        TITLE_H + BAR_H + line.to_f32() * LINE_H - a.top, 2.0, LINE_H
+    ))
+}
+
+priv fn rebuild_diff(mut a: App) {
+    if a.shows() {
+        a.file.rows = if a.file.old is .Some(o) { diff_rows(o.text(), a.file.buf.text()) } else { [] }
+        a.file.added = 0
+        a.file.removed = 0
+        for r in a.file.rows {
+            match r.kind { .Added => a.file.added += 1, .Removed => a.file.removed += 1, _ => {} }
+        }
+    }
+}
+
+/// Brings colours and the diff up to date with what `draw` will read.
+priv fn settle(mut a: App) {
+    let diff = a.mode is .Diff
+    let changed = false
+    if a.shows() {
+        if a.file.buf.take_edited() is .Some(line) { a.file.colors.edited(line); changed = true }
+    }
+    // The counts in the bar follow typing, except in files where that would be felt.
+    if changed && (diff || a.file.buf.text().len() < LIVE_DIFF_BYTES) { rebuild_diff(mut a) }
+    clamp_scroll(mut a)
+    let (first, last) = a.visible_rows()
+    if a.shows() {
+        if diff {
+            let new_to: u64 = 0
+            let old_to: u64 = 0
+            for i in first..last {
+                new_to = std.num.max(new_to, a.file.rows[i].new + 1)
+                old_to = std.num.max(old_to, a.file.rows[i].old + 1)
+            }
+            a.file.colors.prepare(a.file.buf, new_to)
+            if a.file.old is .Some(o) { a.file.old_colors.prepare(o, old_to) }
+        } else { a.file.colors.prepare(a.file.buf, last) }
+    }
+}
+
+priv fn show_text(mut a: App, path: str, move text: str, read_only: bool, stamp: Option<Stamp>) {
+    a.file = File {
+        path: path.clone(), buf: Buffer.new(move text), colors: Colors.new(path), read_only, stamp
+        old_colors: Colors.new(path)
+    }
+    a.top = 0.0
+    a.left = 0.0
+    a.compose = ""
+    a.dragging = false
+    a.notice = if read_only { "Lecture seule : plus de 5 Mo" } else { "" }
+    a.fx.push(.FocusCode)
+    a.fx.push(.ReadHead(path.clone()))
+}
+
+priv fn open_now(mut a: App, path: str) needs { std.sys.Fs } {
+    let is_dir = try { std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+    if is_dir {
+        a.git = GitInfo {}
+        a.tree = Tree.new(path)
+        a.tree.refresh(a.git)
+        a.file = File.none()
+        a.mode = .Code
+        a.notice = ""
+        a.side_top = 0.0
+        a.fx.push(.ReadGit)
+        return
+    }
+    match load_file(path) {
+        .Loaded { text, read_only, stamp } => show_text(mut a, path, text.clone(), read_only, stamp)
+        .Failed(why) => a.notice = why.clone()
+    }
+}
+
+priv fn pick(mut a: App, i: u64) needs { std.sys.Fs } {
+    let path = ""
+    let gone = false
+    if a.has_tree() {
+        if i >= a.tree.items.len() { return }
+        if a.tree.items[i].dir { a.tree.toggle(i, a.git); return }
+        path = a.tree.full_path(a.tree.items[i].path)
+        gone = a.tree.items[i].mark == 'D'
+    }
+    if path.is_empty() { return }
+    if a.shows() && path == a.file.path { a.fx.push(.FocusCode); return }
+    want(mut a, if gone { .OpenDeleted(move path) } else { .Open(move path) })
+}
+
+/// Selects a found match and brings it to the middle of the view.
+priv fn go_to(mut a: App, h: Hit) {
+    if !h.is_line || !a.shows() { return }
+    let at = a.file.buf.at_line(h.line, h.at)
+    a.file.buf.select(at, at + h.len)
+    a.mode = .Code
+    a.left = 0.0
+    reveal(mut a)
+    a.top = h.line.to_f32() * LINE_H - a.view_h() / 2.0
+}
+
+priv fn ask_search(mut a: App, fresh: bool) {
+    a.find.seq += 1
+    a.find.busy = true
+    a.fx.push(.Search { seq: a.find.seq, query: a.find.query.clone(), fresh })
+}
+
+priv fn find_open(mut a: App) {
+    if !(a.ask is .None) || !a.has_tree() { return }
+    a.find.open = true
+    a.find.query = ""
+    a.find.names = []
+    a.find.lines = []
+    a.find.pick = 0
+    a.find.top = 0.0
+    a.find.mouse = .None
+    a.hover = .None
+    ask_search(mut a, true)
+    a.fx.push(.FocusFind)
+}
+
+priv fn find_move(mut a: App, by: i64) {
+    let n = a.find.count()
+    if n == 0 { return }
+    a.find.pick = if by < 0 { std.u64.saturating_sub(a.find.pick, 1) } else { std.num.min(a.find.pick + 1, n - 1) }
+    let y: f32 = FIND_PAD
+    for r in a.find.rows() {
+        if r == .Result(a.find.pick) { break }
+        y += FIND_ROW
+    }
+    let h = a.find_h()
+    // The first result also shows the title above it.
+    if a.find.pick == 0 { a.find.top = 0.0 } else if y < a.find.top { a.find.top = y } else if y + FIND_ROW + FIND_PAD > a.find.top + h { a.find.top = y + FIND_ROW + FIND_PAD - h }
+}
+
+priv fn find_go(mut a: App) needs { std.sys.Fs } {
+    let i = a.find.pick
+    let n = a.find.names.len()
+    if !a.find.open || i >= a.find.count() { return }
+    let h = if i < n { a.find.names[i].clone() } else { a.find.lines[i - n].clone() }
+    a.find.open = false
+    let path = a.tree.full_path(h.path)
+    a.fx.push(.FocusCode)
+    if a.shows() && path == a.file.path { go_to(mut a, h) } else { want(mut a, .OpenAt(move path, move h)) }
+}
+
+priv fn find_input(mut a: App, ev: ui.InputEvent) needs { std.sys.Fs } {
+    let rows = a.find.rows()
+    let i = std.num.max((ev.y + a.find.top - FIND_PAD) / FIND_ROW, 0.0).to_u64()
+    let under: Option<u64> = if i < rows.len() { match rows[i] { .Result(k) => .Some(k), _ => .None } } else { .None }
+    match ev.kind {
+        .Wheel { dy, .. } => a.find.top += dy
+        .Move => {
+            let moved = a.find.mouse is .Some(m) && (m.0 != ev.x || m.1 != ev.y)
+            a.find.mouse = .Some((ev.x, ev.y))
+            if moved && under is .Some(k) { a.find.pick = k }
+        }
+        .Down { button: .Left, .. } => { if under is .Some(k) { a.find.pick = k; find_go(mut a) } }
+        _ => {}
+    }
+    let all = rows.len().to_f32() * FIND_ROW + FIND_PAD * 2.0
+    a.find.top = std.num.clamp(a.find.top, 0.0, std.num.max(all - a.find_h(), 0.0))
+}
+
+/// Does `next` now, or asks first when text would be lost.
+priv fn want(mut a: App, move next: Next) needs { std.sys.Fs } {
+    if a.dirty() { a.ask = .Some(.Unsaved(move next)) } else { go_on(mut a, move next) }
+}
+
+priv fn go_on(mut a: App, move next: Next) needs { std.sys.Fs } {
+    match move next {
+        .Nothing => {}
+        .Open(path) => open_now(mut a, path)
+        .OpenAt(path, h) => { open_now(mut a, path); if a.file.path == path { a.mode = .Code; go_to(mut a, h) } }
+        .OpenDeleted(path) => {
+            show_text(mut a, path, "", true, .None)
+            a.notice = "Fichier supprimé"
+            a.mode = .Diff
+        }
+        .Leave => a.fx.push(.Quit)
+    }
+}
+
+/// Writes the file. `force` overwrites a version another program wrote. True when it is on disk.
+priv fn save(mut a: App, force: bool, move next: Next) needs { std.sys.Fs } {
+    let done = false
+    let failed = ""
+    let clash = false
+    if a.shows() {
+        if a.file.read_only { return }
+        let now = stamp(a.file.path)
+        if !force && now is .Some(_) && now != a.file.stamp { clash = true } else {
+            match save_file(a.file.path, a.file.buf.text()) {
+                .Saved(s) => {
+                    a.file.stamp = s
+                    a.file.seen = .None
+                    a.file.gone = false
+                    a.file.apart = false
+                    a.file.buf.mark_saved()
+                    done = true
+                }
+                .Failed(why) => failed = why.clone()
+            }
+        }
+    }
+    if clash { a.ask = .Some(.DiskChanged { saving: true, next: move next }); return }
+    if !done { a.notice = move failed; return }
+    a.notice = ""
+    if a.has_tree() { a.fx.push(.ReadGit) }
+    go_on(mut a, move next)
+}
+
+/// Replaces the text with the version on disk, keeping the place in the file. False when it cannot
+/// be read: the text stays as it was.
+priv fn reload(mut a: App) -> bool needs { std.sys.Fs } {
+    let failed = ""
+    if a.shows() {
+        match load_file(a.file.path) {
+            .Loaded { text, read_only, stamp } => {
+                let at = a.file.buf.caret()
+                a.file.buf = Buffer.new(text.clone())
+                a.file.buf.place(std.num.min(at, text.len()), false)
+                a.file.colors = Colors.new(a.file.path)
+                a.file.read_only = read_only
+                a.file.stamp = stamp
+                a.file.seen = .None
+                a.file.gone = false
+                a.file.apart = false
+            }
+            .Failed(why) => failed = why.clone()
+        }
+    }
+    let ok = failed.is_empty()
+    a.notice = move failed
+    rebuild_diff(mut a)
+    ok
+}
+
+priv fn disk_changed(mut a: App) needs { std.sys.Fs } {
+    if a.has_tree() { a.tree.refresh(a.git); a.fx.push(.ReadGit) } else if a.mode is .Diff && a.shows() { a.fx.push(.ReadHead(a.file.path.clone())) }
+    if !(a.ask is .None) { return }
+    let must_ask = false
+    let must_reload = false
+    if a.shows() {
+        let now = stamp(a.file.path)
+        if now is .None {
+            // `stamp` is absent only for a deleted file shown for its diff.
+            if !(a.file.stamp is .None) {
+                a.file.gone = true
+                a.notice = "Supprimé du disque : enregistrez pour le recréer"
+            }
+        } else {
+            if a.file.gone { a.file.gone = false; a.notice = "" }
+            if now != a.file.stamp && now != a.file.seen {
+                if a.dirty() { must_ask = true; a.file.seen = now } else { must_reload = true }
+            }
+        }
+    }
+    if must_ask { a.ask = .Some(.DiskChanged { saving: false, next: .Nothing }) }
+    if must_reload { let _ = reload(mut a) }
+}
+
+priv fn answer(mut a: App, choice: Answer) needs { std.sys.Fs } {
+    let taken = std.mem.replace(mut a.ask, .None)
+    let saving = false
+    let disk = false
+    let next: Next = .Nothing
+    match move taken {
+        .None => return
+        .Some(.Unsaved(n)) => next = move n
+        .Some(.DiskChanged { saving: s, next: n }) => { saving = s; disk = true; next = move n }
+    }
+    a.fx.push(.FocusCode)
+    match choice {
+        .Cancel => { if disk { a.file.apart = true } }
+        .Save => save(mut a, false, move next)
+        .Discard => go_on(mut a, move next)
+        .Reload => { if reload(mut a) { go_on(mut a, move next) } }
+        .Keep => {
+            if saving { save(mut a, true, move next) } else if a.shows() { a.file.stamp = a.file.seen; a.file.apart = true }
+        }
+    }
+}
+
+priv fn cell_under(a: App, x: f32, y: f32) -> (u64, u64) {
+    let line = std.num.max((y + a.top) / LINE_H, 0.0).to_u64()
+    let col = std.num.max((x - a.gutter() + a.left) / a.cw + 0.5, 0.0).to_u64()
+    (line, col)
+}
+
+priv fn pointer(mut a: App, ev: ui.InputEvent) {
+    let (row, col) = cell_under(a, ev.x, ev.y)
+    match ev.kind {
+        .Down { button: .Left, clicks } => {
+            if a.mode is .Diff {
+                // A double click goes to that line in the code.
+                if clicks == 2 && a.shows() && row < a.file.rows.len() {
+                    if a.file.read_only && a.file.stamp is .None { return }
+                    a.file.buf.place(a.file.buf.at_cell(a.file.rows[row].new, 0), false)
+                    a.mode = .Code
+                    reveal(mut a)
+                    a.top = std.num.max(a.top + a.view_h() / 2.0 - LINE_H, 0.0)
+                }
+                return
+            }
+            if a.shows() {
+                let at = a.file.buf.at_cell(row, col)
+                if clicks == 2 { a.file.buf.select_word(at) } else if clicks >= 3 {
+                    let line = a.file.buf.line_of(at)
+                    a.file.buf.select(a.file.buf.line_start(line), if line + 1 < a.file.buf.line_count() { a.file.buf.line_start(line + 1) } else { a.file.buf.line_end(line) })
+                } else { a.file.buf.place(at, ev.mods.shift) }
+            }
+            a.dragging = clicks == 1
+        }
+        .Move => {
+            if a.dragging {
+                if a.shows() { a.file.buf.place(a.file.buf.at_cell(row, col), true) }
+                reveal(mut a)
+            }
+        }
+        .Up { .. } | .Cancel => a.dragging = false
+        .Wheel { dx, dy, .. } => {
+            a.top += dy
+            a.left += dx
+        }
+        _ => {}
+    }
+}
+
+priv fn motion(key: ui.KeyIn, mods: ui.Mods, page: u64) -> Option<Motion> {
+    match key {
+        .Left => .Some(if mods.cmd { .LineStart } else if mods.opt { .WordLeft } else { .Left })
+        .Right => .Some(if mods.cmd { .LineEnd } else if mods.opt { .WordRight } else { .Right })
+        .Up => .Some(if mods.cmd { .DocStart } else { .Up })
+        .Down => .Some(if mods.cmd { .DocEnd } else { .Down })
+        .Home => .Some(if mods.cmd { .DocStart } else { .LineStart })
+        .End => .Some(if mods.cmd { .DocEnd } else { .LineEnd })
+        .PageUp => .Some(.PageUp(page))
+        .PageDown => .Some(.PageDown(page))
+        _ => .None
+    }
+}
+
+priv fn scroll_keys(mut a: App, key: ui.KeyIn) {
+    let page = a.view_h() - LINE_H
+    match key {
+        .Up => a.top -= LINE_H
+        .Down => a.top += LINE_H
+        .PageUp => a.top -= page
+        .PageDown | .Space => a.top += page
+        .Home => a.top = 0.0
+        .End => a.top = a.row_count().to_f32() * LINE_H
+        _ => {}
+    }
+}
+
+priv fn keyboard(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
+    if a.mode is .Diff { scroll_keys(mut a, key); return }
+    let page = std.num.max((a.view_h() / LINE_H).to_u64(), 2) - 1
+    let locked = false
+    if a.shows() {
+        if motion(key, mods, page) is .Some(m) { a.file.buf.go(m, mods.shift); reveal(mut a); return }
+        if key is .Char { ch } && mods.cmd {
+            match ch {
+                'a' => { a.file.buf.select_all(); return }
+                'c' => { let s = a.file.buf.selected(); if !s.is_empty() { a.fx.push(.Copy(move s)) }; return }
+                _ => {}
+            }
+        }
+        if a.file.read_only { locked = true } else {
+            match key {
+                .Backspace => if mods.cmd { a.file.buf.delete_to_line_start() } else if mods.opt { a.file.buf.delete_to(.WordLeft) } else { a.file.buf.backspace() }
+                .Delete => if mods.opt { a.file.buf.delete_to(.WordRight) } else { a.file.buf.delete() }
+                .Enter => a.file.buf.enter()
+                .Space => a.file.buf.insert(" ")
+                .Tab => if mods.shift { a.file.buf.outdent() } else { a.file.buf.indent() }
+                .Char { ch } => if mods.cmd {
+                    match ch {
+                        'z' => if mods.shift { a.file.buf.redo() } else { a.file.buf.undo() }
+                        'x' => {
+                            let s = a.file.buf.selected()
+                            if !s.is_empty() { a.fx.push(.Copy(move s)); a.file.buf.backspace() }
+                        }
+                        'v' => { a.fx.push(.Paste); return }
+                        _ => return
+                    }
+                }
+                _ => return
+            }
+        }
+    }
+    if locked { a.notice = "Fichier en lecture seule" } else { reveal(mut a) }
+}
+
+/// Keys the text area leaves to the window's own shortcuts.
+pub fn passes(a: App, ev: ui.InputEvent) -> bool {
+    match ev.kind {
+        // Plain pointer moves change nothing, so they must not redraw the window.
+        .Move => a.over_text && !a.dragging
+        .Key { key: .Char { ch }, .. } => ev.mods.ctrl || (ev.mods.cmd && !(ch == 'a' || ch == 'c' || ch == 'x' || ch == 'v' || ch == 'z'))
+        .Key { key: .Escape, .. } | .Key { key: .F { .. }, .. } => true
+        .KeyUp { .. } | .Mods => true
+        _ => false
+    }
+}
+
+priv fn insert_text(mut a: App, text: str, pasted: bool) {
+    a.compose = ""
+    if a.mode is .Diff { return }
+    let locked = false
+    if a.shows() {
+        if a.file.read_only { locked = true } else if pasted { a.file.buf.paste(text) } else { a.file.buf.insert(text) }
+    }
+    if locked { a.notice = "Fichier en lecture seule" } else { reveal(mut a) }
+}
+
+priv fn code_input(mut a: App, ev: ui.InputEvent) {
+    match ev.kind {
+        .Focus => a.focused = true
+        .Blur => { a.focused = false; a.compose = ""; a.dragging = false }
+        .Move => a.over_text = true
+        .Leave => a.over_text = false
+        _ => {}
+    }
+    if !(a.ask is .None) || a.find.open { return }
+    match ev.kind {
+        .Text { text } => insert_text(mut a, text, false)
+        .Composing { text, .. } => { if a.mode is .Code { a.compose = text.clone() } }
+        .Key { key, .. } => keyboard(mut a, key, ev.mods)
+        _ => pointer(mut a, ev)
+    }
+}
+
+priv fn side_input(mut a: App, ev: ui.InputEvent) needs { std.sys.Fs } {
+    let count: u64 = if a.has_tree() { a.tree.items.len() } else { 0 }
+    let row = std.num.max((ev.y + a.side_top - 6.0) / ITEM_H, 0.0).to_u64()
+    let under: Option<u64> = if row < count { .Some(row) } else { .None }
+    match ev.kind {
+        .Wheel { dy, .. } => a.side_top += dy
+        .Move => a.hover = under
+        .Leave => a.hover = .None
+        .Down { button: .Left, clicks: 1 } => { if a.ask is .None && under is .Some(i) { pick(mut a, i) } }
+        _ => {}
+    }
+}
+
+pub fn App.update(mut a: App, move msg: Msg) needs { std.sys.Fs } {
+    match move msg {
+        .Code(ev, cw) => { if cw > 0.0 { a.cw = cw }; code_input(mut a, ev) }
+        .Side(ev) => side_input(mut a, ev)
+        .PickItem(i) => pick(mut a, i)
+        .OpenPath(path) => want(mut a, .Open(path.clone()))
+        .Show(m) => {
+            a.mode = m
+            a.compose = ""
+            a.top = 0.0
+            a.left = 0.0
+            if m is .Diff { rebuild_diff(mut a); a.fx.push(.ReadHead(a.file.path.clone())) } else { reveal(mut a) }
+            a.fx.push(.FocusCode)
+        }
+        .Save => { if a.ask is .None && a.shows() { save(mut a, false, .Nothing) } }
+        .Quit => { a.find.open = false; want(mut a, .Leave) }
+        .Answer(c) => answer(mut a, c)
+        .AskOpen => { if a.ask is .None { a.fx.push(.OpenDialog) } }
+        .Pasted(text) => { if a.ask is .None { insert_text(mut a, text, true) } }
+        .FindOpen => { if a.find.open { a.find.open = false; a.fx.push(.FocusCode) } else { find_open(mut a) } }
+        .FindClose => { if a.find.open { a.find.open = false; a.fx.push(.FocusCode) } }
+        .FindQuery(q) => {
+            if a.find.open && q != a.find.query { a.find.query = q.clone(); a.find.pick = 0; a.find.top = 0.0; ask_search(mut a, false) }
+        }
+        .FindMove(by) => find_move(mut a, by)
+        .FindGo => find_go(mut a)
+        .FindInput(ev) => { if a.find.open { find_input(mut a, ev) } }
+        .FoundNames(seq, hits) => {
+            // Lines of the previous query go at the same time, so the list never mixes two.
+            if a.find.open && seq == a.find.seq { a.find.names = hits.clone(); a.find.lines = []; a.find.pick = 0 }
+        }
+        .FoundLines(seq, hits, whole) => {
+            if a.find.open && seq == a.find.seq { a.find.lines = hits.clone(); a.find.busy = !whole }
+        }
+        .Resize(w, h) => { a.w = w; a.h = h }
+        .Disk => disk_changed(mut a)
+        .Git(g) => {
+            a.git = g.clone()
+            if a.has_tree() { a.tree.refresh(a.git) }
+            // A commit made elsewhere changes what the diff compares with.
+            if a.shows() { a.fx.push(.ReadHead(a.file.path.clone())) }
+        }
+        .Head(path, old) => {
+            let mine = false
+            if a.shows() {
+                if a.file.path == path {
+                    mine = true
+                    a.file.old_known = true
+                    a.file.old = if old is .Some(text) { .Some(Buffer.new(text.clone())) } else { .None }
+                    a.file.old_colors = Colors.new(a.file.path)
+                }
+            }
+            if mine { rebuild_diff(mut a) }
+        }
+    }
+    settle(mut a)
+}

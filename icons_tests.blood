@@ -1,0 +1,9 @@
+namespace bloodcode
+
+test "files get the icon of their name or extension" {
+    assert file_icon("App.TSX").glyph == "\u{e7ba}"
+    assert file_icon("main.blood").glyph == "\u{f043}"
+    assert file_icon("Dockerfile").glyph == "\u{e7b0}"
+    assert file_icon(".gitignore").glyph == "\u{e702}"
+    assert file_icon("sans-extension").glyph == file_icon("x.inconnu").glyph
+}

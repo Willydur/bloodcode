@@ -1,0 +1,110 @@
+/// Background work: reading git and watching the disk, so neither can freeze the window.
+namespace bloodcode
+
+pub enum Job { Status(str), HeadOf(str) }
+
+pub enum Done {
+    Git(str, GitInfo)
+    Head(str, Option<str>)
+    Disk
+    Names(u64, Vec<Hit>)
+    Lines(u64, Vec<Hit>, bool)
+}
+
+/// A search under `root`. `fresh` lists the files again first.
+pub struct Query { pub root: str, pub seq: u64, pub text: str, pub fresh: bool }
+
+/// Wakes the window's loop from another thread.
+pub shareable extern service Wake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// A kind the toolkit does not use, so it only ends the wait.
+priv const WAKE_KIND: u64 = 0x4b0d
+priv const FOREVER_NS: u64 = 3_600_000_000_000
+
+priv fn tell(out: std.sync.Channel<Done>, window: std.sync.Atomic<u64>, move d: Done) needs { Wake } {
+    let _ = out.try_send(move d)
+    let host = window.load(.Acquire)
+    if host != 0 { let _ = Wake.post_event(host, WAKE_KIND, 0, 0, 0) }
+}
+
+/// Answers git questions one at a time. Status requests that pile up are answered once, and a slow
+/// repository is read less often, so a busy build does not keep a processor occupied.
+pub fn git_worker(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Done>, window: std.sync.Atomic<u64>) needs { std.sys.Fs, std.sys.Clock, Wake } {
+    let status = ""
+    let not_before: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        let wait = if status.is_empty() { FOREVER_NS } else { std.u64.saturating_sub(not_before, now) }
+        let got = jobs.recv_timeout(wait)
+        match got {
+            .Ok(job) => match job {
+                .Status(root) => status = root.clone()
+                .HeadOf(path) => tell(out, window, .Head(path.clone(), read_head(path)))
+            }
+            .Err(.Closed) => return
+            .Err(_) => {
+                if status.is_empty() { continue }
+                let root = std.mem.replace(mut status, "")
+                let start = std.sys.Clock.now()
+                let info = read_git(root)
+                let end = std.sys.Clock.now()
+                not_before = end + (end - start) * 4
+                tell(out, window, .Git(move root, move info))
+            }
+        }
+    }
+}
+
+/// Answers searches: names at once, then the text inside files. A newer query stops the current one.
+pub fn search_worker(asked: std.sync.Channel<Query>, out: std.sync.Channel<Done>, window: std.sync.Atomic<u64>) needs { std.sys.Fs, Wake } {
+    let files: Vec<str> = []
+    let root = ""
+    loop {
+        let q = asked.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if q.fresh || q.root != root { root = q.root.clone(); files = list_files(root) }
+        if asked.len() > 0 { continue }
+        tell(out, window, .Names(q.seq, find_names(files, q.text)))
+        let (hits, whole) = find_text(root, files, q.text) { => asked.len() > 0 || asked.is_closed() }
+        if whole { tell(out, window, .Lines(q.seq, move hits, true)) }
+    }
+}
+
+/// Files git rewrites while working; only the end result matters.
+priv fn is_noise(path: str) -> bool {
+    path.contains("/.git/") && (path.contains("/.git/objects/") || path.ends_with(".lock"))
+}
+
+/// Reports changes under the last folder received, until `roots` closes.
+pub fn watch_worker(roots: std.sync.Channel<str>, out: std.sync.Channel<Done>, window: std.sync.Atomic<u64>) needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Wake } {
+    let root = roots.recv() catch { std.sync.ChannelClosed { .. } => return }
+    loop {
+        let cfg = watch.Config.new()
+        cfg.coalesce_ms = 120
+        let w = watch.Watch.open(move cfg) catch { std.sys.IoError { .. } => return }
+        defer watch.Watch.close(move w)
+        let _ = w.attach(root)
+        // A subfolder or a linked worktree keeps its git data elsewhere; commits show up there.
+        let repo_dir = try { git.discover(root)?.git_dir } catch { _ => "" }
+        if !repo_dir.is_empty() && !repo_dir.starts_with("$root/") { let _ = w.attach(repo_dir) }
+        let next: Option<str> = .None
+        let batch: Vec<watch.Event> = []
+        let lost: Vec<watch.Overflow> = []
+        while next is .None {
+            let _ = w.next_batch(mut batch, 400) catch { std.sys.IoError { .. } => 0 }
+            let news = w.take_overflow(mut lost) > 0
+            for e in batch { if !is_noise(e.path) { news = true } }
+            batch.clear()
+            lost.clear()
+            if news { tell(out, window, .Disk) }
+            let asked = roots.try_recv()
+            match asked {
+                .Ok(r) => next = .Some(r.clone())
+                .Err(.Closed) => return
+                .Err(_) => {}
+            }
+        }
+        root = next ?? ""
+    }
+}

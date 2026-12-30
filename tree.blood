@@ -1,0 +1,78 @@
+/// The project's folders and files. A folder is read from disk only while it is unfolded.
+namespace bloodcode
+
+pub struct Item {
+    pub name: str
+    /// Path relative to the opened folder.
+    pub path: str
+    pub depth: u64
+    pub dir: bool
+    pub open: bool
+    pub ignored: bool
+    pub mark: u8
+}
+
+pub struct Tree {
+    pub root: str
+    pub items: Vec<Item> = []
+    priv open: Set<str> = Set.new()
+}
+
+pub fn Tree.new(root: str) -> Tree { Tree { root: root.clone() } }
+
+pub fn Tree.full_path(t: Tree, path: str) -> str { std.path.join(t.root, path) }
+
+/// Rebuilds the visible list from the disk and the given git marks.
+pub fn Tree.refresh(mut t: Tree, g: GitInfo) needs { std.sys.Fs } {
+    let items: Vec<Item> = []
+    let gone = g.deleted()
+    list_into(t, g, gone, "", 0, mut items)
+    t.items = move items
+}
+
+pub fn Tree.toggle(mut t: Tree, i: u64, g: GitInfo) needs { std.sys.Fs } {
+    if i >= t.items.len() || !t.items[i].dir { return }
+    let path = t.items[i].path.clone()
+    if t.open.contains(path) { let _ = t.open.remove(path) } else { t.open.insert(move path) }
+    t.refresh(g)
+}
+
+priv struct Found { name: str, key: str, dir: bool }
+
+priv fn list_into(t: Tree, g: GitInfo, gone: Vec<str>, dir: str, depth: u64, mut out: Vec<Item>) needs { std.sys.Fs } {
+    let base = if dir.is_empty() { t.root.clone() } else { t.full_path(dir) }
+    let entries = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => [] }
+    let found: Vec<Found> = []
+    for e in entries {
+        if e.name == ".git" { continue }
+        let is_dir = e.kind is .Dir || (e.kind is .Symlink && links_to_dir(std.path.join(base, e.name)))
+        found.push(Found { name: e.name.clone(), key: std.text.ascii_lower_str(e.name), dir: is_dir })
+    }
+    let from = if dir.is_empty() { 0 } else { dir.len() + 1 }
+    for p in gone {
+        if !dir.is_empty() && !(p.starts_with(dir) && p.len() > from && p.byte(from - 1) == '/') { continue }
+        // The file itself, or the first of its folders that is gone too.
+        let end = from
+        while end < p.len() && p.byte(end) != '/' { end += 1 }
+        let name = p[from..end].clone()
+        let known = false
+        for f in found { if f.name == name { known = true } }
+        if !known { found.push(Found { key: std.text.ascii_lower_str(name), name: move name, dir: end < p.len() }) }
+    }
+    found.sort_by { a, b =>
+        if a.dir != b.dir { if a.dir { .Less } else { .Greater } } else { a.key.cmp(b.key) }
+    }
+    for f in found {
+        let path = if dir.is_empty() { f.name.clone() } else { "$dir/${f.name}" }
+        let open = f.dir && t.open.contains(path)
+        out.push(Item {
+            name: f.name.clone(), path: path.clone(), depth, dir: f.dir, open
+            ignored: g.ignored(path), mark: g.mark(path)
+        })
+        if open { list_into(t, g, gone, path, depth + 1, mut out) }
+    }
+}
+
+priv fn links_to_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(std.path.resolve(path)?)?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}

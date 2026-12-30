@@ -1,0 +1,88 @@
+namespace bloodcode
+
+/// Runs a real program, for the parts of a test only the system can set up.
+priv fn sh(program: str, move args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command(program)
+    c.args = move args
+    let _ = std.sys.Process.run(c)?
+}
+
+test "load refuses binary files and folders, and marks big files read-only" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let bin = t.join("a.bin")?
+        std.sys.Fs.write(bin, [0, 159, 146, 150])?
+        assert load_file(bin) is .Failed(_)
+        let nul = t.join("nul.txt")?
+        std.sys.Fs.write(nul, ['a', 0, 'b'])?
+        assert load_file(nul) is .Failed(_)
+        assert load_file(t.path()) is .Failed(_)
+        assert load_file(t.join("absent")?) is .Failed(_)
+        let big = t.join("big.txt")?
+        std.sys.Fs.write(big, Vec.filled(MAX_EDIT_BYTES + 1, 'x'))?
+        assert load_file(big) is .Loaded { read_only: true, .. }
+        let empty = t.join("vide.txt")?
+        std.sys.Fs.write(empty, [])?
+        assert load_file(empty) is .Loaded { read_only: false, .. }
+    }
+}
+
+test "save keeps permissions and follows a symbolic link" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let real = t.join("script.sh")?
+        let link = t.join("lien.sh")?
+        std.sys.write_text(real, "avant")?
+        sh("chmod", ["755", real.clone()])?
+        sh("ln", ["-s", real.clone(), link.clone()])?
+        assert save_file(link, "après") is .Saved(_)
+        assert std.sys.Fs.read_text(real)? == "après"
+        assert (std.sys.Fs.stat(real)?.mode & 511) == 493
+        assert std.sys.Fs.stat(link)?.kind is .Symlink
+    }
+}
+
+test "a failed save reports an error and leaves the file alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.join("fige")?
+        std.sys.Fs.make_dir_all(dir)?
+        let file = std.path.join(dir, "a.txt")
+        std.sys.write_text(file, "avant")?
+        sh("chmod", ["555", dir.clone()])?
+        let r = save_file(file, "après")
+        sh("chmod", ["755", dir.clone()])?
+        assert r is .Failed(_)
+        assert std.sys.Fs.read_text(file)? == "avant"
+    }
+}
+
+test "the stamp changes when another program writes the file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("a.txt")?
+        std.sys.write_text(p, "un")?
+        let before = stamp(p)
+        assert before == stamp(p)
+        std.sys.write_text(p, "deux")?
+        assert before != stamp(p)
+        std.sys.Fs.remove(p)?
+        assert stamp(p) is .None
+    }
+}
+
+test "a write-protected file is not replaced" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = t.join("a.txt")?
+        std.sys.write_text(p, "avant")?
+        sh("chmod", ["444", p.clone()])?
+        assert save_file(p, "après") is .Failed(_)
+        assert std.sys.Fs.read_text(p)? == "avant"
+    }
+}
