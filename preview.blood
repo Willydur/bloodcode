@@ -1,0 +1,188 @@
+/// Pictures, PDFs and other files that are not text. The system draws them in the background,
+/// page by page; only the pages near the screen are kept.
+namespace bloodcode
+
+pub shareable extern service Pictures {
+    @target(os = "macos")
+    fn inspect(path: [u8], mut sizes: [f32], mut count: u32) -> i32 = "bloodcode_preview_inspect"
+    @target(os = "macos")
+    fn render(path: [u8], kind: i32, page: u32, w: u32, h: u32, mut rgba: [u8]) -> i32 = "bloodcode_preview_render"
+}
+
+@derive(Copy, Eq, Show)
+pub enum LookKind { Nothing, Image, Pages, Drawing, Thumbnail }
+
+/// What a file looks like: how it can be drawn, and each page's width then height in points.
+pub struct Look { pub kind: LookKind = .Nothing, pub sizes: Vec<f32> = [], pub count: u64 = 0 }
+
+priv const MAX_PAGES: u64 = 4000
+/// Longest side of a drawn page, in pixels.
+priv const MAX_SIDE: f32 = 4096.0
+
+pub fn inspect(path: str) -> Look needs { Pictures } {
+    if !(std.os.target() is .MacOs) { return Look {} }
+    let sizes: Vec<f32> = Vec.filled(MAX_PAGES * 2, 0.0)
+    let count: u32 = 0
+    let kind = Pictures.inspect(path, mut sizes.items.slice_mut(0, MAX_PAGES * 2), mut count)
+    let n = std.num.min(count.to_u64(), MAX_PAGES)
+    sizes.truncate(n * 2)
+    let known: LookKind = match kind { 1 => .Image, 2 => .Pages, 3 => .Drawing, 4 => .Thumbnail, _ => .Nothing }
+    if n == 0 { return Look {} }
+    Look { kind: known, sizes: move sizes, count: n }
+}
+
+pub fn render(path: str, kind: LookKind, page: u64, w: u64, h: u64) -> Option<Vec<u8>> needs { Pictures } {
+    if !(std.os.target() is .MacOs) || w == 0 || h == 0 { return .None }
+    let code: i32 = match kind { .Image => 1, .Pages => 2, .Drawing => 3, .Thumbnail => 4, .Nothing => return .None }
+    let n = w * h * 4
+    let px: Vec<u8> = Vec.filled(n, 0)
+    if Pictures.render(path, code, page.to_u32(), w.to_u32(), h.to_u32(), mut px.items.slice_mut(0, n)) == 1 { .Some(move px) } else { .None }
+}
+
+/// Files shown as a picture first, without trying to read them as text.
+pub fn is_picture(path: str) -> bool {
+    match extension(std.text.ascii_lower_str(std.path.file_name(path) ?? path)) {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic" | "heif" | "tif" | "tiff" | "bmp" | "ico" | "icns" | "psd" | "pdf" | "svg" => true
+        _ => false
+    }
+}
+
+pub struct Page {
+    pub w: f32
+    pub h: f32
+    pub image: ui.ImageId = ui.ImageId.none()
+    /// Width in pixels last asked for; 0 when the page is not wanted.
+    priv asked: u64 = 0
+    pub failed: bool = false
+}
+
+pub struct Preview {
+    pub kind: LookKind = .Nothing
+    /// Whether the system has answered.
+    pub known: bool = false
+    pub pages: Vec<Page> = []
+    /// 1 fits the window.
+    pub zoom: f32 = 1.0
+    pub size: u64 = 0
+}
+
+pub const PAGE_GAP: f32 = 16.0
+priv const MARGIN: f32 = 24.0
+
+/// Points on screen for one point of the file.
+priv fn App.page_scale(a: App) -> f32 {
+    let wide: f32 = 1.0
+    let tall: f32 = 1.0
+    for p in a.preview.pages { wide = std.num.max(wide, p.w); tall = std.num.max(tall, p.h) }
+    let room = std.num.max(a.view_w() - MARGIN * 2.0, 40.0)
+    let fit = if a.preview.kind is .Pages {
+        // A page is read at a comfortable width, whatever the paper's size.
+        std.num.min(room, 860.0) / wide
+    } else {
+        std.num.min(std.num.min(room / wide, std.num.max(a.view_h() - MARGIN * 2.0, 40.0) / tall), 1.0)
+    }
+    fit * a.preview.zoom
+}
+
+/// Size of a page on screen.
+pub fn App.page_box(a: App, i: u64) -> (f32, f32) {
+    let k = a.page_scale()
+    (std.num.max(a.preview.pages[i].w * k, 1.0), std.num.max(a.preview.pages[i].h * k, 1.0))
+}
+
+pub fn App.zoom_percent(a: App) -> u64 { (a.page_scale() * 100.0 + 0.5).to_u64() }
+
+/// Space above the first page: short content sits in the middle.
+priv fn lead(a: App, all: f32) -> f32 { std.num.max((a.view_h() - all) / 2.0, MARGIN) }
+
+priv fn content_h(a: App, k: f32) -> f32 {
+    let y: f32 = 0.0
+    for p in a.preview.pages { y += std.num.max(p.h * k, 1.0) + PAGE_GAP }
+    std.num.max(y - PAGE_GAP, 0.0)
+}
+
+/// The pages on screen, and where the first one starts from the top of the view.
+pub fn App.shown_pages(a: App) -> (u64, u64, f32) {
+    let k = a.page_scale()
+    let y = lead(a, content_h(a, k)) - a.top
+    let first: Option<(u64, f32)> = .None
+    let end: u64 = 0
+    for i in 0..a.preview.pages.len() {
+        let h = std.num.max(a.preview.pages[i].h * k, 1.0) + PAGE_GAP
+        if y + h > 0.0 && y < a.view_h() {
+            if first is .None { first = .Some((i, y)) }
+            end = i + 1
+        }
+        y += h
+    }
+    if first is .Some(f) { (f.0, end, f.1) } else { (0, 0, 0.0) }
+}
+
+/// Keeps the scroll inside the pages, asks for what is about to be seen and lets the rest go.
+pub fn settle_preview(mut a: App) {
+    let k = a.page_scale()
+    let all = content_h(a, k) + MARGIN * 2.0
+    a.top = std.num.clamp(a.top, 0.0, std.num.max(all - a.view_h(), 0.0))
+    let wide: f32 = 0.0
+    for p in a.preview.pages { wide = std.num.max(wide, p.w * k) }
+    a.left = std.num.clamp(a.left, 0.0, std.num.max(wide + MARGIN * 2.0 - a.view_w(), 0.0))
+    let (first, end, _) = a.shown_pages()
+    let from = std.u64.saturating_sub(first, 1)
+    let to = std.num.min(end + 1, a.preview.pages.len())
+    let sharp = a.preview.kind is .Pages || a.preview.kind is .Drawing
+    for i in 0..a.preview.pages.len() {
+        if i < from || i >= to {
+            let old = a.preview.pages[i].image
+            if !old.is_none() { a.fx.push(.DropImage(old.raw)); a.preview.pages[i].image = ui.ImageId.none() }
+            a.preview.pages[i].asked = 0
+            continue
+        }
+        let w = a.preview.pages[i].w
+        let h = a.preview.pages[i].h
+        // Two pixels per point for a sharp screen, but no more than a photo holds.
+        let want = if sharp { k * 2.0 } else { std.num.min(k * 2.0, 1.0) }
+        let grow = std.num.min(want, MAX_SIDE / std.num.max(w, h))
+        let pw = std.num.max((w * grow + 0.5).to_u64(), 1)
+        let ph = std.num.max((h * grow + 0.5).to_u64(), 1)
+        if a.preview.pages[i].asked != pw {
+            a.preview.pages[i].asked = pw
+            a.fx.push(.DrawPage { path: a.file.path.clone(), kind: a.preview.kind, page: i, w: pw, h: ph })
+        }
+    }
+}
+
+/// Lets every picture go, before showing another file.
+pub fn drop_preview(mut a: App) {
+    for p in a.preview.pages { if !p.image.is_none() { a.fx.push(.DropImage(p.image.raw)) } }
+    a.preview = Preview {}
+}
+
+pub fn looked(mut a: App, look: Look) {
+    let size = a.preview.size
+    let zoom = a.preview.zoom
+    drop_preview(mut a)
+    a.preview.size = size
+    a.preview.zoom = zoom
+    a.preview.kind = look.kind
+    a.preview.known = true
+    for i in 0..look.count { a.preview.pages.push(Page { w: std.num.max(look.sizes[i * 2], 1.0), h: std.num.max(look.sizes[i * 2 + 1], 1.0) }) }
+}
+
+pub fn zoom(mut a: App, by: i64) {
+    let before = a.preview.zoom
+    let next = if by == 0 { 1.0 } else if by > 0 { before * 1.25 } else { before / 1.25 }
+    a.preview.zoom = std.num.clamp(next, 0.1, 8.0)
+    // The middle of the view stays where it is.
+    let r = a.preview.zoom / before
+    a.top = (a.top + a.view_h() / 2.0) * r - a.view_h() / 2.0
+    a.left = (a.left + a.view_w() / 2.0) * r - a.view_w() / 2.0
+}
+
+/// "1,5 Mo", as macOS counts it here: 1024 bytes in a Ko.
+pub fn size_text(n: u64) -> str {
+    if n < 2 { return "$n octet" }
+    if n < 1024 { return "$n octets" }
+    let (unit, one): (str, u64) = if n < 1_048_576 { ("Ko", 1024) } else if n < 1_073_741_824 { ("Mo", 1_048_576) } else { ("Go", 1_073_741_824) }
+    let tenths = (n * 10 + one / 2) / one
+    if tenths % 10 == 0 || tenths >= 1000 { "${tenths / 10} $unit" } else { "${tenths / 10},${tenths % 10} $unit" }
+}

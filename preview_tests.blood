@@ -1,0 +1,170 @@
+namespace bloodcode
+
+/// A file drawn by a system tool, so the tests read real formats.
+priv fn picture(dir: str, name: str, format: str, w: u64, h: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let ppm = std.path.join(dir, "source.ppm")
+    let bytes = std.bytes.of_str("P6\n$w $h\n255\n")
+    for _i in 0..w * h { bytes.push(200); bytes.push(30); bytes.push(30) }
+    std.sys.Fs.write(ppm, bytes)?
+    let out = std.path.join(dir, name)
+    sh("sips", ["-s", "format", format.clone(), ppm.clone(), "--out", out.clone()])?
+    std.sys.Fs.remove(ppm)?
+    out
+}
+
+test "pictures, drawings and documents are recognised and drawn" {
+    provide { std.sys.Host, Pictures } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for f in [("a.png", "png"), ("a.jpg", "jpeg"), ("a.tiff", "tiff"), ("a.gif", "gif")] {
+            let p = picture(t.path(), f.0, f.1, 40, 20)?
+            let look = inspect(p)
+            assert look.kind == .Image && look.count == 1
+            assert look.sizes[0] == 40.0 && look.sizes[1] == 20.0
+            let px = render(p, look.kind, 0, 40, 20) ?? []
+            assert px.len() == 3200
+            assert px[1602] < 80 && px[1600] > 150 && px[1603] == 255
+        }
+        let svg = t.join("a.svg")?
+        std.sys.write_text(svg, "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='10'><rect width='30' height='10' fill='#0000ff'/></svg>")?
+        let look = inspect(svg)
+        assert look.kind == .Drawing && look.sizes[0] == 30.0 && look.sizes[1] == 10.0
+        let px = render(svg, look.kind, 0, 60, 20) ?? []
+        assert px[2] > 200 && px[0] < 60
+        let pdf = picture(t.path(), "a.pdf", "pdf", 40, 20)?
+        let doc = inspect(pdf)
+        assert doc.kind == .Pages && doc.count == 1
+        assert render(pdf, doc.kind, 0, 80, 40) is .Some(_)
+        assert render(pdf, doc.kind, 7, 80, 40) is .None
+    }
+}
+
+test "a file nothing can draw says so" {
+    provide { std.sys.Host, Pictures } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for name in ["x.bin", "x.png", "x.pdf", "x.svg"] {
+            let p = t.join(name)?
+            std.sys.Fs.write(p, [0, 1, 2, 3])?
+            assert inspect(p).kind == .Nothing
+        }
+        assert inspect(t.join("absent.png")?).kind == .Nothing
+    }
+}
+
+priv fn looking(sizes: Vec<f32>, kind: LookKind) -> App needs { std.sys.Fs } {
+    let a = App.new()
+    a.file.path = "/x/doc"
+    a.mode = .Preview
+    a.update(.Resize(1016.0, 792.0))
+    a.update(.Looked("/x/doc", Look { kind, sizes: sizes.clone(), count: sizes.len() / 2 }))
+    a
+}
+
+priv fn asked(a: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in a.fx { if f is .DrawPage { page, .. } { out.push(page) } }
+    out
+}
+
+test "a small picture keeps its size, a large one fits, and zoom enlarges it" {
+    provide { std.sys.Host } {
+        let small = looking([100.0, 50.0], .Image)
+        assert small.page_box(0) == (100.0, 50.0)
+        let big = looking([4000.0, 1000.0], .Image)
+        let (w, h) = big.page_box(0)
+        assert w <= big.view_w() && (w / h - 4.0) < 0.01
+        big.update(.Zoom(1))
+        assert big.page_box(0).0 > w
+        big.update(.Zoom(0))
+        assert big.page_box(0).0 == w
+        for _i in 0..40u64 { big.update(.Zoom(1)) }
+        assert big.preview.zoom <= 8.0
+        for _i in 0..80u64 { big.update(.Zoom(-1)) }
+        assert big.preview.zoom >= 0.1
+    }
+}
+
+test "only pages near the screen are drawn, and far ones are let go" {
+    let sizes: Vec<f32> = []
+    for _i in 0..300u64 { sizes.push(600.0); sizes.push(800.0) }
+    provide { std.sys.Host } {
+        let a = looking(sizes, .Pages)
+        let first = asked(a)
+        assert first.contains(0) && first.len() <= 4
+        a.fx.clear()
+        a.update(.PageDrawn("/x/doc", 0, 1200, ui.ImageId { raw: 7 }))
+        assert a.preview.pages[0].image == ui.ImageId { raw: 7 }
+        a.update(event(.Key { key: .End, repeat: false }, ui.Mods {}))
+        assert asked(a).contains(299) && !asked(a).contains(100)
+        assert a.fx.contains(.DropImage(7))
+        assert a.preview.pages[0].image.is_none()
+        // A page drawn for a file no longer shown is dropped at once.
+        a.fx.clear()
+        a.update(.PageDrawn("/x/autre", 0, 10, ui.ImageId { raw: 9 }))
+        assert a.fx.contains(.DropImage(9))
+    }
+}
+
+test "opening a picture shows it, and a drawing can also be read as code" {
+    provide { std.sys.Host, Pictures } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = App.new()
+        let png = picture(t.path(), "a.png", "png", 8, 8)?
+        a.update(.OpenPath(png.clone()))
+        assert a.shows() && a.mode == .Preview && a.fx.contains(.LookAt(png.clone()))
+        assert !a.has_code() && !a.dirty()
+        a.update(typed_text("x"))
+        a.update(.Save)
+        assert !a.dirty() && inspect(png).kind == .Image
+        let svg = t.join("a.svg")?
+        std.sys.write_text(svg, "<svg/>")?
+        a.update(.OpenPath(svg.clone()))
+        assert a.mode == .Preview && a.has_code()
+        a.update(.Show(.Code))
+        assert text_of(a) == "<svg/>"
+        // The next text file opens as text again.
+        let txt = t.join("a.txt")?
+        std.sys.write_text(txt, "bonjour")?
+        a.update(.OpenPath(png))
+        a.update(.OpenPath(txt))
+        assert a.mode == .Code && text_of(a) == "bonjour"
+    }
+}
+
+test "a picture changed on disk is looked at again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = App.new()
+        let png = picture(t.path(), "a.png", "png", 8, 8)?
+        a.update(.OpenPath(png.clone()))
+        a.fx.clear()
+        a.update(.Disk)
+        assert !a.fx.contains(.LookAt(png.clone()))
+        let _ = picture(t.path(), "a.png", "png", 30, 8)?
+        a.update(.Disk)
+        assert a.fx.contains(.LookAt(png)) && a.ask is .None
+    }
+}
+
+test "sizes read naturally" {
+    assert size_text(0) == "0 octet" && size_text(1) == "1 octet" && size_text(900) == "900 octets"
+    assert size_text(1536) == "1,5 Ko" && size_text(5_242_880) == "5 Mo" && size_text(3_435_973_836) == "3,2 Go"
+}
+
+test "dragging moves an enlarged picture, inside its edges" {
+    provide { std.sys.Host } {
+        let a = looking([4000.0, 3000.0], .Image)
+        for _i in 0..4u64 { a.update(.Zoom(1)) }
+        let (left, top) = (a.left, a.top)
+        assert left > 0.0 && top > 0.0
+        a.update(mouse(.Down { button: .Left, clicks: 1 }, 10, 40, false))
+        a.update(mouse(.Move, 8, 30, false))
+        assert a.top == top + LINE_H * 2.0 && a.left == left + CW * 10.0
+        a.update(mouse(.Up { button: .Left }, 8, 30, false))
+        a.update(mouse(.Move, 0, 0, false))
+        assert a.top == top + LINE_H * 2.0
+    }
+}

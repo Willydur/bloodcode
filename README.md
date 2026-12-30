@@ -10,13 +10,14 @@
 
 </div>
 
-![Bloodcode showing a diff](docs/screenshot.png)
+![Bloodcode with a file and its terminal](docs/screenshot.png)
 
 Sometimes you only want to look at a project, see what changed and fix a line. Bloodcode does that: no extensions, no settings, no account. The application is a few megabytes and is written in [Blood](https://github.com/anomalyco/blood).
 
-- **Read** code with syntax colours.
+- **Read** code with syntax colours, and look at images and PDF files.
 - **Compare** any file with your last commit. Marks in the file tree follow changes made by other programs.
 - **Search** file names and the text inside files with Cmd+P.
+- **Run** commands in a small terminal with Cmd+J.
 - **Edit** with undo, and a question before anything is lost.
 
 > [!NOTE]
@@ -37,6 +38,7 @@ Windows and Linux are not supported yet.
 | Keys | Action |
 |---|---|
 | Cmd+P | search files and text |
+| Cmd+J | open or close the terminal |
 | Cmd+O | open a folder or a file |
 | Cmd+S | save |
 | Cmd+D | switch between code and changes |
@@ -47,9 +49,15 @@ Double-click a line of the diff to go to it in the code. Bloodcode reads git and
 
 ## Languages
 
-- **Full colours:** TypeScript, JavaScript, Python, Rust, Swift, Kotlin, C, C++, Objective-C, Shell, SQL, JSON, YAML, TOML, Blood, diffs.
-- **Basic colours:** Go, Java, C#, PHP, Ruby, Dart, Scala, Zig.
-- **None yet:** HTML, CSS, Markdown and others. They open and edit as plain text.
+- **Web:** HTML, CSS, SCSS, Less, JavaScript, TypeScript, JSX, Vue, Svelte, Astro, XML, GraphQL.
+- **Applications:** Python, Go, Rust, Swift, Kotlin, Java, C, C++, Objective-C, C#, PHP, Ruby, Dart, Scala, Zig, Blood, Lua, Elixir, Haskell, R, Perl, shaders, and more.
+- **Text and settings:** Markdown, JSON, YAML, TOML, INI, `.env`, SQL, Shell, PowerShell, Dockerfile, Makefile, Terraform, Protobuf, Nix, diffs.
+
+Anything else opens and edits as plain text.
+
+## Previews
+
+Images, SVG and PDF files are shown in the window. For films, Office documents, fonts and other formats, Bloodcode shows the picture macOS has for them, when it has one. Zoom with Cmd++, Cmd+- and Cmd+0.
 
 ## Build it
 

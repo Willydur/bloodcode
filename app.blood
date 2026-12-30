@@ -13,7 +13,7 @@ pub const SIDE_W: f32 = 260.0
 pub const ITEM_H: f32 = 28.0
 
 @derive(Copy, Eq)
-pub enum Mode { Code, Diff }
+pub enum Mode { Code, Diff, Preview }
 
 @derive(Copy, Eq)
 pub enum Answer { Save, Discard, Cancel, Reload, Keep }
@@ -23,6 +23,8 @@ pub enum Msg {
     Code(ui.InputEvent, f32)
     Side(ui.InputEvent)
     PickItem(u64)
+    /// Closes every folder, or opens them all when none is open.
+    FoldAll
     OpenPath(str)
     Show(Mode)
     Save
@@ -35,6 +37,30 @@ pub enum Msg {
     Disk
     Git(GitInfo)
     Head(str, Option<str>)
+    /// How the open file looks, from the system.
+    Looked(str, Look)
+    /// A page is drawn: file, page, width in pixels, picture (none when it failed).
+    PageDrawn(str, u64, u64, ui.ImageId)
+    /// Larger, smaller, or 0 to fit.
+    Zoom(i64)
+    /// Shows the file in the Finder.
+    Reveal
+    /// Opens or closes the terminal.
+    TermToggle
+    TermInput(ui.InputEvent)
+    /// The bar above the terminal, dragged to resize it.
+    TermGrip(ui.InputEvent)
+    /// The shell started; its descriptor wakes the window when it writes.
+    TermStarted(i32)
+    TermFailed(str)
+    TermReady
+    TermTimer
+    /// What the shell wrote, and when.
+    TermBytes(Vec<u8>, u64)
+    TermTick(u64)
+    /// Whether text sent to the shell is still waiting.
+    TermWaiting(bool)
+    TermEnded
     FindOpen
     FindClose
     FindQuery(str)
@@ -50,7 +76,8 @@ pub enum Msg {
 
 /// Work for the window or the git worker.
 @derive(Eq)
-pub enum Fx { Copy(str), Paste, OpenDialog, FocusCode, FocusFind, Search { seq: u64, query: str, fresh: bool }, ReadGit, ReadHead(str), Quit }
+pub enum Fx { Copy(str), Paste, OpenDialog, FocusCode, FocusFind, Search { seq: u64, query: str, fresh: bool }, LookAt(str), DrawPage { path: str, kind: LookKind, page: u64, w: u64, h: u64 }, DropImage(u32), Reveal(str), OpenUrl(str),
+    TermStart { cwd: str, rows: u64, cols: u64 }, TermRead, TermWrite(Vec<u8>), TermResize { rows: u64, cols: u64 }, TermClock, FocusTerm, ReadGit, ReadHead(str), Quit }
 
 /// What to do once unsaved text is dealt with.
 pub enum Next { Nothing, Open(str), OpenAt(str, Hit), OpenDeleted(str), Leave }
@@ -62,6 +89,8 @@ pub struct File {
     pub buf: Buffer
     pub colors: Colors
     pub read_only: bool
+    /// Not text: only its picture can be shown.
+    pub binary: bool = false
     /// The version on disk this text comes from.
     priv stamp: Option<Stamp>
     /// A newer version on disk the user already chose to ignore for now.
@@ -124,11 +153,13 @@ pub fn App.find_h(a: App) -> f32 {
 }
 
 pub struct App {
+    pub term: Term
     pub find: Find = Find {}
     pub tree: Tree
     pub git: GitInfo = GitInfo {}
     pub file: File
     pub mode: Mode = .Code
+    pub preview: Preview = Preview {}
     pub ask: Option<Ask> = .None
     pub notice: str = ""
     pub fx: Vec<Fx> = []
@@ -147,11 +178,14 @@ pub struct App {
     /// The bundled typefaces are loaded; otherwise the system's are used.
     pub fonts: bool = false
     pub dragging: bool = false
+    /// Where a dragged picture was last held.
+    priv grip_x: f32 = 0.0
+    priv grip_y: f32 = 0.0
 }
 
 priv const LIVE_DIFF_BYTES: u64 = 1_048_576
 
-pub fn App.new() -> App { App { file: File.none(), tree: Tree.new("") } }
+pub fn App.new() -> App { App { file: File.none(), tree: Tree.new(""), term: Term.new() } }
 
 priv fn File.none() -> File {
     File { path: "", buf: Buffer.new(""), colors: Colors.new(""), read_only: true, stamp: .None, old_colors: Colors.new("") }
@@ -159,6 +193,8 @@ priv fn File.none() -> File {
 
 /// Whether a file is open.
 pub fn App.shows(a: App) -> bool { !a.file.path.is_empty() }
+/// Whether the open file has text to read.
+pub fn App.has_code(a: App) -> bool { a.shows() && !a.file.binary }
 /// Whether a folder is open.
 pub fn App.has_tree(a: App) -> bool { !a.tree.root.is_empty() }
 
@@ -169,14 +205,16 @@ pub fn App.dirty(a: App) -> bool {
 /// The folder's watcher does not see a file outside it: that one is looked at now and then.
 pub fn App.needs_timer(a: App) -> bool { a.shows() && !(a.has_tree() && a.file.path.starts_with("${a.tree.root}/")) }
 
-pub fn App.view_h(a: App) -> f32 { std.num.max(a.h - TITLE_H - BAR_H - INSET, LINE_H) }
+pub fn App.view_h(a: App) -> f32 { std.num.max(a.side_h() - a.term_h(), LINE_H) }
+/// Height of the file list, which the terminal does not shorten.
+pub fn App.side_h(a: App) -> f32 { std.num.max(a.h - TITLE_H - BAR_H - INSET, LINE_H) }
 /// Width of the text area, line numbers included.
 pub fn App.view_w(a: App) -> f32 { std.num.max(a.w - INSET * 2.0 - a.side_w(), 1.0) }
 pub fn App.side_w(a: App) -> f32 { if a.has_tree() { SIDE_W } else { 0.0 } }
 
 pub fn App.row_count(a: App) -> u64 {
     if !a.shows() { return 0 }
-    match a.mode { .Code => a.file.buf.line_count(), .Diff => a.file.rows.len() }
+    match a.mode { .Code => a.file.buf.line_count(), .Diff => a.file.rows.len(), .Preview => 0 }
 }
 
 pub fn gutter_width(lines: u64, cw: f32) -> f32 {
@@ -208,7 +246,7 @@ priv fn clamp_scroll(mut a: App) {
     a.left = std.num.clamp(a.left, 0.0, std.num.max((longest + 12).to_f32() * a.cw - room, 0.0))
     if a.has_tree() {
         let all = a.tree.items.len().to_f32() * ITEM_H + 12.0
-        a.side_top = std.num.clamp(a.side_top, 0.0, std.num.max(all - a.view_h(), 0.0))
+        a.side_top = std.num.clamp(a.side_top, 0.0, std.num.max(all - a.side_h(), 0.0))
     }
 }
 
@@ -226,6 +264,7 @@ priv fn reveal(mut a: App) {
 
 /// Where the caret is in the window, for the system's accent and input panels.
 pub fn App.caret_rect(a: App) -> Option<ui.Rect> {
+    if a.term.open && a.term.focused && a.ask is .None { return a.term_caret() }
     if !(a.mode is .Code) || !(a.ask is .None) || !a.focused { return .None }
     if !a.shows() { return .None }
     let (line, col) = a.file.buf.caret_cell()
@@ -246,7 +285,7 @@ priv fn rebuild_diff(mut a: App) {
     }
 }
 
-/// Brings colours and the diff up to date with what `draw` will read.
+/// Brings colours, pages and the diff up to date with what `draw` will read.
 priv fn settle(mut a: App) {
     let diff = a.mode is .Diff
     let changed = false
@@ -255,6 +294,8 @@ priv fn settle(mut a: App) {
     }
     // The counts in the bar follow typing, except in files where that would be felt.
     if changed && (diff || a.file.buf.text().len() < LIVE_DIFF_BYTES) { rebuild_diff(mut a) }
+    settle_term(mut a)
+    if a.mode is .Preview { settle_preview(mut a); return }
     clamp_scroll(mut a)
     let (first, last) = a.visible_rows()
     if a.shows() {
@@ -272,6 +313,9 @@ priv fn settle(mut a: App) {
 }
 
 priv fn show_text(mut a: App, path: str, move text: str, read_only: bool, stamp: Option<Stamp>) {
+    drop_preview(mut a)
+    // A diff stays a diff from one file to the next; a picture does not make the next one a picture.
+    if a.mode is .Preview { a.mode = .Code }
     a.file = File {
         path: path.clone(), buf: Buffer.new(move text), colors: Colors.new(path), read_only, stamp
         old_colors: Colors.new(path)
@@ -292,6 +336,7 @@ priv fn open_now(mut a: App, path: str) needs { std.sys.Fs } {
         a.tree = Tree.new(path)
         a.tree.refresh(a.git)
         a.file = File.none()
+        drop_preview(mut a)
         a.mode = .Code
         a.notice = ""
         a.side_top = 0.0
@@ -299,7 +344,10 @@ priv fn open_now(mut a: App, path: str) needs { std.sys.Fs } {
         return
     }
     match load_file(path) {
-        .Loaded { text, read_only, stamp } => show_text(mut a, path, text.clone(), read_only, stamp)
+        .Loaded { text, read_only, stamp } => {
+            if is_picture(path) { show_picture(mut a, path, .Some(text.clone()), text.len(), stamp) } else { show_text(mut a, path, text.clone(), read_only, stamp) }
+        }
+        .Binary { size, stamp } => show_picture(mut a, path, .None, size, stamp)
         .Failed(why) => a.notice = why.clone()
     }
 }
@@ -392,6 +440,17 @@ priv fn find_input(mut a: App, ev: ui.InputEvent) needs { std.sys.Fs } {
     a.find.top = std.num.clamp(a.find.top, 0.0, std.num.max(all - a.find_h(), 0.0))
 }
 
+/// Shows the picture of a file. A drawing keeps its text, which can be read too.
+priv fn show_picture(mut a: App, path: str, move text: Option<str>, size: u64, stamp: Option<Stamp>) {
+    let binary = text is .None
+    show_text(mut a, path, text ?? "", binary, stamp)
+    a.file.binary = binary
+    a.notice = ""
+    a.mode = .Preview
+    a.preview.size = size
+    a.fx.push(.LookAt(path.clone()))
+}
+
 /// Does `next` now, or asks first when text would be lost.
 priv fn want(mut a: App, move next: Next) needs { std.sys.Fs } {
     if a.dirty() { a.ask = .Some(.Unsaved(move next)) } else { go_on(mut a, move next) }
@@ -437,6 +496,7 @@ priv fn save(mut a: App, force: bool, move next: Next) needs { std.sys.Fs } {
     if !done { a.notice = move failed; return }
     a.notice = ""
     if a.has_tree() { a.fx.push(.ReadGit) }
+    if a.mode is .Preview { a.fx.push(.LookAt(a.file.path.clone())) }
     go_on(mut a, move next)
 }
 
@@ -457,9 +517,14 @@ priv fn reload(mut a: App) -> bool needs { std.sys.Fs } {
                 a.file.gone = false
                 a.file.apart = false
             }
+            .Binary { size, stamp } => {
+                // It was text and is not any more: what is typed here is all that is left of it.
+                if a.file.binary { a.file.stamp = stamp; a.file.seen = .None; a.file.gone = false; a.preview.size = size } else { failed = "Ce fichier n'est plus du texte" }
+            }
             .Failed(why) => failed = why.clone()
         }
     }
+    if failed.is_empty() && (a.file.binary || a.mode is .Preview) { a.fx.push(.LookAt(a.file.path.clone())) }
     let ok = failed.is_empty()
     a.notice = move failed
     rebuild_diff(mut a)
@@ -477,7 +542,7 @@ priv fn disk_changed(mut a: App) needs { std.sys.Fs } {
             // `stamp` is absent only for a deleted file shown for its diff.
             if !(a.file.stamp is .None) {
                 a.file.gone = true
-                a.notice = "Supprimé du disque : enregistrez pour le recréer"
+                a.notice = if a.file.read_only { "Supprimé du disque" } else { "Supprimé du disque : enregistrez pour le recréer" }
             }
         } else {
             if a.file.gone { a.file.gone = false; a.notice = "" }
@@ -522,6 +587,7 @@ priv fn pointer(mut a: App, ev: ui.InputEvent) {
     let (row, col) = cell_under(a, ev.x, ev.y)
     match ev.kind {
         .Down { button: .Left, clicks } => {
+            if a.mode is .Preview { a.dragging = true; a.grip_x = ev.x; a.grip_y = ev.y; return }
             if a.mode is .Diff {
                 // A double click goes to that line in the code.
                 if clicks == 2 && a.shows() && row < a.file.rows.len() {
@@ -543,13 +609,19 @@ priv fn pointer(mut a: App, ev: ui.InputEvent) {
             a.dragging = clicks == 1
         }
         .Move => {
-            if a.dragging {
+            if a.dragging && a.mode is .Preview {
+                a.left -= ev.x - a.grip_x
+                a.top -= ev.y - a.grip_y
+                a.grip_x = ev.x
+                a.grip_y = ev.y
+            } else if a.dragging {
                 if a.shows() { a.file.buf.place(a.file.buf.at_cell(row, col), true) }
                 reveal(mut a)
             }
         }
         .Up { .. } | .Cancel => a.dragging = false
         .Wheel { dx, dy, .. } => {
+            if a.mode is .Preview && ev.mods.cmd { if dy != 0.0 { zoom(mut a, if dy < 0.0 { 1 } else { -1 }) }; return }
             a.top += dy
             a.left += dx
         }
@@ -579,13 +651,13 @@ priv fn scroll_keys(mut a: App, key: ui.KeyIn) {
         .PageUp => a.top -= page
         .PageDown | .Space => a.top += page
         .Home => a.top = 0.0
-        .End => a.top = a.row_count().to_f32() * LINE_H
+        .End => a.top = if a.mode is .Preview { std.f32.MAX } else { a.row_count().to_f32() * LINE_H }
         _ => {}
     }
 }
 
 priv fn keyboard(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
-    if a.mode is .Diff { scroll_keys(mut a, key); return }
+    if !(a.mode is .Code) { scroll_keys(mut a, key); return }
     let page = std.num.max((a.view_h() / LINE_H).to_u64(), 2) - 1
     let locked = false
     if a.shows() {
@@ -636,7 +708,7 @@ pub fn passes(a: App, ev: ui.InputEvent) -> bool {
 
 priv fn insert_text(mut a: App, text: str, pasted: bool) {
     a.compose = ""
-    if a.mode is .Diff { return }
+    if !(a.mode is .Code) { return }
     let locked = false
     if a.shows() {
         if a.file.read_only { locked = true } else if pasted { a.file.buf.paste(text) } else { a.file.buf.insert(text) }
@@ -679,20 +751,51 @@ pub fn App.update(mut a: App, move msg: Msg) needs { std.sys.Fs } {
         .Code(ev, cw) => { if cw > 0.0 { a.cw = cw }; code_input(mut a, ev) }
         .Side(ev) => side_input(mut a, ev)
         .PickItem(i) => pick(mut a, i)
+        .FoldAll => {
+            if a.tree.any_open() { a.tree.fold_all(a.git); a.side_top = 0.0 } else if !a.tree.unfold_all(a.git) {
+                a.notice = "Très grand projet : seuls les 1000 premiers dossiers sont dépliés"
+            }
+            a.hover = .None
+        }
         .OpenPath(path) => want(mut a, .Open(path.clone()))
         .Show(m) => {
+            if m == a.mode || (a.file.binary && !(m is .Preview)) || (m is .Preview && !is_picture(a.file.path)) { settle(mut a); return }
+            if m is .Preview { a.fx.push(.LookAt(a.file.path.clone())) } else if a.mode is .Preview { drop_preview(mut a) }
             a.mode = m
             a.compose = ""
             a.top = 0.0
             a.left = 0.0
-            if m is .Diff { rebuild_diff(mut a); a.fx.push(.ReadHead(a.file.path.clone())) } else { reveal(mut a) }
+            if m is .Diff { rebuild_diff(mut a); a.fx.push(.ReadHead(a.file.path.clone())) } else if m is .Code { reveal(mut a) }
             a.fx.push(.FocusCode)
         }
         .Save => { if a.ask is .None && a.shows() { save(mut a, false, .Nothing) } }
         .Quit => { a.find.open = false; want(mut a, .Leave) }
         .Answer(c) => answer(mut a, c)
         .AskOpen => { if a.ask is .None { a.fx.push(.OpenDialog) } }
-        .Pasted(text) => { if a.ask is .None { insert_text(mut a, text, true) } }
+        .Pasted(text) => { if a.ask is .None { if a.term.open && a.term.focused { term_paste(mut a, text) } else { insert_text(mut a, text, true) } } }
+        .Looked(path, look) => { if path == a.file.path && a.mode is .Preview { looked(mut a, look) } }
+        .PageDrawn(path, page, w, image) => {
+            let mine = path == a.file.path && page < a.preview.pages.len() && a.preview.pages[page].asked > 0
+            if !mine { if !image.is_none() { a.fx.push(.DropImage(image.raw)) } } else {
+                let old = a.preview.pages[page].image
+                if !old.is_none() { a.fx.push(.DropImage(old.raw)) }
+                a.preview.pages[page].image = image
+                a.preview.pages[page].failed = image.is_none()
+            }
+        }
+        .Zoom(by) => { if a.mode is .Preview && a.ask is .None && !a.preview.pages.is_empty() { zoom(mut a, by) } }
+        .Reveal => { if a.shows() { a.fx.push(.Reveal(a.file.path.clone())) } }
+        .TermToggle => { if a.ask is .None { term_toggle(mut a) } }
+        .TermInput(ev) => { if a.ask is .None && !a.find.open { term_input(mut a, ev) } else if ev.kind is .Blur { a.term.focused = false } }
+        .TermGrip(ev) => term_grip(mut a, ev)
+        .TermStarted(fd) => a.term.fd = fd
+        .TermFailed(why) => { a.term.open = false; a.term.running = false; a.notice = why.clone(); a.fx.push(.FocusCode) }
+        .TermReady => a.fx.push(.TermRead)
+        .TermTimer => a.fx.push(.TermClock)
+        .TermBytes(bytes, now) => term_bytes(mut a, bytes, now)
+        .TermTick(now) => term_tick(mut a, now)
+        .TermWaiting(w) => a.term.waiting = w
+        .TermEnded => term_ended(mut a)
         .FindOpen => { if a.find.open { a.find.open = false; a.fx.push(.FocusCode) } else { find_open(mut a) } }
         .FindClose => { if a.find.open { a.find.open = false; a.fx.push(.FocusCode) } }
         .FindQuery(q) => {

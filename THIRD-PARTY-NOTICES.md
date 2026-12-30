@@ -2,7 +2,7 @@
 
 | Work | Used for | License |
 |---|---|---|
-| [OpenMono](https://github.com/anomalyco/opencode), © Anomaly, built on Iosevka by Renzhi Li | code typeface; `OpenMono-Icons.ttf` is reduced to the symbols used | [SIL OFL 1.1](assets/fonts/OpenMono-OFL.txt) |
+| [OpenMono](https://github.com/anomalyco/opencode), © Anomaly, built on Iosevka by Renzhi Li | code and terminal typeface; `OpenMono-Icons.ttf` is reduced to the symbols used | [SIL OFL 1.1](assets/fonts/OpenMono-OFL.txt) |
 | [Inter](https://github.com/rsms/inter), © The Inter Project Authors | interface typeface; `InterUI-*.ttf` are fixed weights of the variable font | [SIL OFL 1.1](assets/fonts/Inter-LICENSE.txt) |
 | [OpenCode](https://github.com/anomalyco/opencode), © opencode | colour values and dimensions in `theme.blood` | MIT |
 | [Blood](https://github.com/anomalyco/blood) and its packages, © Anomaly | language, runtime and libraries built into the application | MIT, with [its own notices](https://github.com/anomalyco/blood/blob/main/THIRD-PARTY-NOTICES.md) |

@@ -1,0 +1,270 @@
+/// The terminal at the bottom of the window. `ui.terminal` understands what the shell writes and
+/// draws it; this file decides when it is open, what the keys mean and what it may ask for.
+namespace bloodcode
+
+pub const TERM_BAR: f32 = 32.0
+priv const TERM_MIN: f32 = 100.0
+
+pub struct Term {
+    pub open: bool = false
+    /// Height on screen, bar included.
+    pub h: f32 = 240.0
+    /// A shell is running, even when the panel is closed.
+    pub running: bool = false
+    /// The shell's descriptor, or -1.
+    pub fd: i32 = -1
+    pub focused: bool = false
+    pub waiting: bool = false
+    pub pane: ui.terminal.PaneState
+    /// The size the pane was last given.
+    priv w: f32 = 0.0
+    priv drawn_h: f32 = 0.0
+    priv cw: f32 = 0.0
+    priv held: Option<f32> = .None
+    /// Time of the last event, for what the pane does a moment later.
+    pub now: u64 = 0
+    priv scrolled: f32 = 0.0
+}
+
+/// The colours of the editor, for programs that only know the sixteen of a terminal.
+priv fn palette_of() -> ui.terminal.Theme {
+    let c: [u32; 16] = [
+        0x2e2e2e, 0xf17471, 0x6bd586, 0xf2cf76, 0x7698fd, 0xf26cb2, 0x65d9eb, 0xdbdbdb,
+        0x808080, 0xf29b96, 0x96e3a6, 0xf7e5b5, 0xa2bcff, 0xf799c6, 0xa3e4ef, 0xfafafa,
+    ]
+    let ansi = [vt_rgb(0); 16]
+    for i in 0..16u64 { ansi[i] = vt_rgb(c[i]) }
+    ui.terminal.Theme {
+        fg: vt_rgb(0xf0f0f0), bg: vt_rgb(PANEL), cursor: vt_rgb(CARET), cursor_text: vt_rgb(PANEL)
+        selection_bg: vt_rgb(0x3b5cf6), selection_alpha: 0.45, match_bg: vt_rgb(0x4b4025), active_match_bg: vt_rgb(0xf2cf76)
+        link_color: vt_rgb(0xa2bcff), ansi
+    }
+}
+
+priv fn vt_rgb(c: u32) -> vt.Rgb { vt.Rgb { r: (c >> 16 & 255).to_u8(), g: (c >> 8 & 255).to_u8(), b: (c & 255).to_u8() } }
+
+pub fn Term.new() -> Term {
+    let pane = ui.terminal.PaneState.new(12, 80, .Dark)
+    pane.set_custom_theme(palette_of(), .Dark)
+    Term { pane: move pane }
+}
+
+/// Height the terminal takes from the text.
+pub fn App.term_h(a: App) -> f32 { if a.term.open { a.term.h } else { 0.0 } }
+
+/// Uses the bundled typefaces in the terminal too.
+pub fn term_faces(mut a: App) {
+    a.term.pane.mono_face = FACE_CODE
+    a.term.pane.bold_face = FACE_CODE_BOLD
+    a.term.pane.italic_face = FACE_CODE
+    a.term.pane.bold_italic_face = FACE_CODE_BOLD
+}
+
+/// Gives the pane its size and character width when they change.
+pub fn settle_term(mut a: App) {
+    if !a.term.open { return }
+    a.term.h = std.num.max(std.num.min(a.term.h, a.side_h() - 100.0), TERM_MIN)
+    let w = a.view_w()
+    let h = a.term.h - TERM_BAR
+    if w == a.term.w && h == a.term.drawn_h && a.cw == a.term.cw { return }
+    a.term.w = w
+    a.term.drawn_h = h
+    if a.cw != a.term.cw {
+        a.term.cw = a.cw
+        a.term.pane.set_metrics(ui.terminal.CellMetrics { cell_w: a.cw, cell_h: 18.0, ascent: 13.6, descent: 4.4, pad_x: 16.0, pad_y: 6.0, scale_factor: 2.0 }, 13.0)
+    }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    a.term.pane.handle_input(.Resize { width_pt: w, height_pt: h }, a.term.now, mut acts)
+    term_do(mut a, acts, true)
+}
+
+/// Rows and columns that fit now.
+priv fn term_grid(a: App) -> (u64, u64) {
+    let g = a.term.pane.metrics.grid_for(a.view_w(), a.term.h - TERM_BAR)
+    (g.rows, g.cols)
+}
+
+pub fn term_toggle(mut a: App) {
+    a.find.open = false
+    a.term.open = !a.term.open
+    if !a.term.open { a.term.focused = false; a.fx.push(.FocusCode); return }
+    settle_term(mut a)
+    if !a.term.running {
+        a.term.running = true
+        let (rows, cols) = term_grid(a)
+        // The project, or the folder of a lone file, or the user's own folder.
+        let cwd = if a.has_tree() { a.tree.root.clone() } else if a.shows() { std.path.parent(a.file.path) ?? "" } else { "" }
+        a.fx.push(.TermStart { cwd: move cwd, rows, cols })
+    }
+    a.fx.push(.FocusTerm)
+}
+
+/// The shell is gone: `exit`, Ctrl+D, or a failure. The next opening starts another.
+pub fn term_ended(mut a: App) {
+    let h = a.term.h
+    let was_open = a.term.open
+    let bold = a.term.pane.bold_face
+    a.term = Term.new()
+    a.term.h = h
+    if bold == FACE_CODE_BOLD { term_faces(mut a) }
+    if was_open { a.fx.push(.FocusCode) }
+}
+
+/// Carries out what the pane asks. `trusted` is false for requests that come from a program's
+/// output: those may answer questions, but not reach the clipboard or open anything.
+priv fn term_do(mut a: App, acts: Vec<ui.terminal.PaneAction>, trusted: bool) {
+    for act in acts {
+        match act {
+            .SendBytes(b) => a.fx.push(.TermWrite(b.view_of().to_vec()))
+            .ResizePty { size, .. } => a.fx.push(.TermResize { rows: size.rows, cols: size.cols })
+            .CopyText(s) => { if trusted { a.fx.push(.Copy(s.clone())) } }
+            .RequestPaste => { if trusted { a.fx.push(.Paste) } }
+            .OpenLink(l) => { if trusted && l is .Url(u) { a.fx.push(.OpenUrl(u.clone())) } }
+            _ => {}
+        }
+    }
+}
+
+pub fn term_bytes(mut a: App, bytes: Vec<u8>, now: u64) {
+    a.term.now = std.num.max(a.term.now, now)
+    let acts: Vec<ui.terminal.PaneAction> = []
+    a.term.pane.feed(bytes, now, mut acts)
+    term_do(mut a, acts, false)
+}
+
+pub fn term_tick(mut a: App, now: u64) {
+    a.term.now = std.num.max(a.term.now, now)
+    let acts: Vec<ui.terminal.PaneAction> = []
+    a.term.pane.tick(now, mut acts)
+    term_do(mut a, acts, true)
+}
+
+pub fn term_paste(mut a: App, text: str) { term_send(mut a, .Paste(text.clone()), a.term.now) }
+
+priv fn term_send(mut a: App, move input: ui.terminal.PaneInput, now: u64) {
+    let acts: Vec<ui.terminal.PaneAction> = []
+    a.term.pane.handle_input(input, now, mut acts)
+    term_do(mut a, acts, true)
+}
+
+priv fn raw(mut a: App, bytes: str) { a.fx.push(.TermWrite(std.bytes.of_str(bytes))) }
+
+/// Keys the terminal leaves to the window: Cmd with a letter it has no use for.
+pub fn term_passes(ev: ui.InputEvent) -> bool {
+    match ev.kind {
+        .Key { key: .Char { ch }, .. } => (ev.mods.cmd && !(ch == 'c' || ch == 'v' || ch == 'k' || ch == 'a')) || (ev.mods.ctrl && ch == '`')
+        .KeyUp { .. } | .Mods => true
+        _ => false
+    }
+}
+
+priv fn vt_key(k: ui.KeyIn) -> Option<vt.Key> {
+    match k {
+        .Tab => .Some(.Tab)
+        .Enter => .Some(.Enter)
+        .Escape => .Some(.Escape)
+        .Backspace => .Some(.Backspace)
+        .Space => .Some(.Char(32))
+        .Insert => .Some(.Insert)
+        .Delete => .Some(.Delete)
+        .Home => .Some(.Home)
+        .End => .Some(.End)
+        .PageUp => .Some(.PageUp)
+        .PageDown => .Some(.PageDown)
+        .Left => .Some(.Left)
+        .Right => .Some(.Right)
+        .Up => .Some(.Up)
+        .Down => .Some(.Down)
+        .F { n } => .Some(.F(n))
+        .Char { ch } => .Some(.Char(ch))
+        .Hotkey { .. } => .None
+    }
+}
+
+priv fn term_key(mut a: App, key: ui.KeyIn, repeat: bool, m: ui.Mods, now: u64) {
+    if m.cmd {
+        match key {
+            .Char { ch: 'c' } => term_send(mut a, .Copy, now)
+            .Char { ch: 'v' } => a.fx.push(.Paste)
+            .Char { ch: 'k' } => { a.term.pane.clear_scrollback(); raw(mut a, "\u{c}") }
+            .Left => raw(mut a, "\u{1}")
+            .Right => raw(mut a, "\u{5}")
+            .Backspace => raw(mut a, "\u{15}")
+            _ => {}
+        }
+        return
+    }
+    if m.opt && !m.ctrl && !m.shift {
+        match key {
+            .Left => { raw(mut a, "\u{1b}b"); return }
+            .Right => { raw(mut a, "\u{1b}f"); return }
+            _ => {}
+        }
+    }
+    let .Some(k) = vt_key(key) else { return }
+    let mods = vt.KeyMods { shift: m.shift, alt: m.opt, ctrl: m.ctrl, super_key: m.cmd }
+    let text = if key is .Space && !m.ctrl && !m.opt { " " } else { "" }
+    term_send(mut a, .Key(vt.KeyEvent { key: k, mods, action: if repeat { .Repeat } else { .Press }, text }), now)
+}
+
+pub fn term_input(mut a: App, ev: ui.InputEvent) {
+    // Some focus changes come without a time.
+    let now = std.num.max(ev.time_ns, a.term.now)
+    a.term.now = now
+    let (col, row) = a.term.pane.metrics.hit_cell(ev.x, ev.y, a.term.pane.snap.size)
+    let mods = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: ev.mods.ctrl, super_key: ev.mods.cmd }
+    match ev.kind {
+        .Focus => { a.term.focused = true; term_send(mut a, .Focus(true), now) }
+        .Blur => { a.term.focused = false; term_send(mut a, .Focus(false), now) }
+        .Text { text } => term_send(mut a, .Commit { text: text.clone(), composed: false }, now)
+        .Composing { text, caret } => term_send(mut a, .Preedit { text: text.clone(), cursor: caret }, now)
+        .Key { key, repeat } => term_key(mut a, key, repeat, ev.mods, now)
+        .Down { button, clicks } => {
+            let times: ui.terminal.ClickKind = if clicks == 1 { .Single } else if clicks == 2 { .Double } else { .Triple }
+            term_send(mut a, .PointerDown { button: vt_button(button), col, row, x_pt: ev.x, y_pt: ev.y, clicks: times, mods }, now)
+        }
+        .Up { button } => term_send(mut a, .PointerUp { button: vt_button(button), col, row, x_pt: ev.x, y_pt: ev.y, mods }, now)
+        .Move => term_send(mut a, .PointerMove { col, row, x_pt: ev.x, y_pt: ev.y, mods }, now)
+        .Cancel => a.term.pane.cancel_pointer()
+        .Wheel { dy, .. } => {
+            // Whole lines; what is left waits for the next event. Up is positive for the terminal.
+            a.term.scrolled -= dy / a.term.pane.metrics.cell_h
+            let lines = std.f32.trunc(a.term.scrolled)
+            if lines != 0.0 {
+                a.term.scrolled -= lines
+                term_send(mut a, .Scroll { delta_lines: lines.to_i64(), mods, col, row, x_pt: ev.x, y_pt: ev.y }, now)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn vt_button(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
+
+/// The bar moves with the edge it drags, so each move is measured from where it was taken.
+pub fn term_grip(mut a: App, ev: ui.InputEvent) {
+    a.term.now = std.num.max(ev.time_ns, a.term.now)
+    match ev.kind {
+        .Down { button: .Left, .. } => a.term.held = .Some(ev.y)
+        .Move => { if a.term.held is .Some(y) { a.term.h += y - ev.y } }
+        .Up { .. } | .Cancel => {
+            // The press took the keyboard; the shell gets it back.
+            if a.term.held is .Some(_) && a.term.open { a.fx.push(.FocusTerm) }
+            a.term.held = .None
+        }
+        _ => {}
+    }
+}
+
+/// Whether the bar is being dragged.
+pub fn App.gripping(a: App) -> bool { a.term.held is .Some(_) }
+
+/// Where the shell's cursor is in the window.
+pub fn App.term_caret(a: App) -> Option<ui.Rect> {
+    let m = a.term.pane.metrics
+    let (row, col): (u64, u64) = match a.term.pane.snap.cursor { .Visible { row, col, .. } => (row, col), _ => (0, 0) }
+    .Some(ui.Rect.new(
+        INSET + a.side_w() + m.pad_x + col.to_f32() * m.cell_w
+        a.h - INSET - a.term.h + TERM_BAR + m.pad_y + row.to_f32() * m.cell_h, m.cell_w, m.cell_h
+    ))
+}

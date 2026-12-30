@@ -9,7 +9,11 @@ pub enum Done {
     Disk
     Names(u64, Vec<Hit>)
     Lines(u64, Vec<Hit>, bool)
+    Looked(str, Look)
+    Drawn { path: str, page: u64, w: u64, h: u64, rgba: Vec<u8> }
 }
+
+pub enum Draw { Look(str), Page { path: str, kind: LookKind, page: u64, w: u64, h: u64 } }
 
 /// A search under `root`. `fresh` lists the files again first.
 pub struct Query { pub root: str, pub seq: u64, pub text: str, pub fresh: bool }
@@ -52,6 +56,35 @@ pub fn git_worker(jobs: std.sync.Channel<Job>, out: std.sync.Channel<Done>, wind
                 let end = std.sys.Clock.now()
                 not_before = end + (end - start) * 4
                 tell(out, window, .Git(move root, move info))
+            }
+        }
+    }
+}
+
+/// Draws pictures and pages. When requests pile up, as during a zoom, only the last one for each
+/// page is drawn.
+pub fn draw_worker(asked: std.sync.Channel<Draw>, out: std.sync.Channel<Done>, window: std.sync.Atomic<u64>) needs { Pictures, Wake } {
+    let todo: Vec<Draw> = []
+    loop {
+        if todo.is_empty() { todo.push(asked.recv() catch { std.sync.ChannelClosed { .. } => return }) }
+        let _ = asked.drain(mut todo)
+        if asked.is_closed() { return }
+        let next = todo.remove(0) catch { NotFound { .. } => continue }
+        match next {
+            .Look(path) => {
+                // Pages of the file before this one are of no use now.
+                tell(out, window, .Looked(path.clone(), inspect(path)))
+            }
+            .Page { path, kind, page, w, h } => {
+                let stale = false
+                for t in todo {
+                    match t {
+                        .Look(_) => stale = true
+                        .Page { path: p, page: n, .. } => { if n == page && p == path { stale = true } }
+                    }
+                }
+                if stale { continue }
+                tell(out, window, .Drawn { path: path.clone(), page, w, h, rgba: render(path, kind, page, w, h) ?? [] })
             }
         }
     }

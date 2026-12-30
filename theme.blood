@@ -51,6 +51,7 @@ pub const FACE_TEXT: u8 = 16
 pub const FACE_MEDIUM: u8 = 17
 pub const FACE_CODE: u8 = 18
 pub const FACE_ICONS: u8 = 19
+pub const FACE_CODE_BOLD: u8 = 20
 
 pub fn App.sans(a: App, size: f32) -> ui.Font { ui.Font.sized(size, if a.fonts { FACE_TEXT } else { ui.FACE_REGULAR }) }
 pub fn App.medium(a: App, size: f32) -> ui.Font { ui.Font.sized(size, if a.fonts { FACE_MEDIUM } else { ui.FACE_MEDIUM }) }
@@ -73,14 +74,18 @@ pub fn button(a: App, mut v: ui.View<Msg>, key: str, text: str, contrast: bool, 
     v.button_styled(key, text, st, move msg)
 }
 
-/// "Code | Diff": the raised half slides to the chosen side.
+/// "Code | Diff", with "Aperçu" first for a drawing: the raised part slides to the chosen side.
 pub fn segments(a: App, mut v: ui.View<Msg>) {
     let half: f32 = 62.0
-    let at = v.spring("segment", if a.mode is .Diff { 1.0 } else { 0.0 }, motion.SNAP)
-    v.stack("segments", ui.Box { w: .Fixed(half * 2.0), h: .Fixed(28.0) }) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, half * 2.0, 28.0), fill: rgb(RAISED), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE) })
+    let drawing = is_picture(a.file.path)
+    let count: f32 = if drawing { 3.0 } else { 2.0 }
+    let place: f32 = match a.mode { .Preview => 0.0, .Code => count - 2.0, .Diff => count - 1.0 }
+    let at = v.spring(if drawing { "segment3" } else { "segment2" }, place, motion.SNAP)
+    v.stack("segments", ui.Box { w: .Fixed(half * count), h: .Fixed(28.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, half * count, 28.0), fill: rgb(RAISED), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE) })
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at * half, 0.0, half, 28.0), fill: rgb(PANEL), radius: 6.0, border_w: 0.5, border_color: rgb(EDGE_STRONG) })
         v.row("items", ui.Box { h: .Fill }) { mut v =>
+            if drawing { segment(a, mut v, "preview", "Aperçu", .Preview, half) }
             segment(a, mut v, "code", "Code", .Code, half)
             segment(a, mut v, "diff", "Diff", .Diff, half)
         }

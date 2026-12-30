@@ -5,6 +5,8 @@ pub struct Icon { pub glyph: str, pub color: u32 }
 
 pub const CHEVRON_RIGHT: str = "\u{eab6}"
 pub const CHEVRON_DOWN: str = "\u{eab4}"
+pub const EXPAND_ALL: str = "\u{eb95}"
+pub const COLLAPSE_ALL: str = "\u{eac5}"
 pub const FOLDER_OPEN: str = "\u{eaf7}"
 
 priv const ORANGE: u32 = 0xffa359

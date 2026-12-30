@@ -154,7 +154,7 @@ priv const TREE_PAD: f32 = 8.0
 
 priv fn side_marks(mut v: ui.View<Msg>, a: App, t: Tree) {
     let first = (a.side_top / ITEM_H).to_u64()
-    let last = std.num.min(first + (a.view_h() / ITEM_H).to_u64() + 2, t.items.len())
+    let last = std.num.min(first + (a.side_h() / ITEM_H).to_u64() + 2, t.items.len())
     for i in first..last {
         let it = t.items[i]
         let y = 6.0 + i.to_f32() * ITEM_H - a.side_top
@@ -180,7 +180,7 @@ priv fn side_marks(mut v: ui.View<Msg>, a: App, t: Tree) {
             put(mut v, sign, SIDE_W - 32.0, y, 16.0, ITEM_H, ui.Font { align: .Center, ..a.medium(11.0) }, color)
         }
     }
-    scroll_thumb(mut v, SIDE_W, a.side_top, t.items.len().to_f32() * ITEM_H + 12.0, a.view_h())
+    scroll_thumb(mut v, SIDE_W, a.side_top, t.items.len().to_f32() * ITEM_H + 12.0, a.side_h())
 }
 
 /// Keeps the start and the extension of a name too long for the panel.
@@ -209,19 +209,44 @@ priv fn title_bar(a: App, mut v: ui.View<Msg>) {
             pad: ui.Insets.xy(9.0, 3.0), radius: 6.0, font: a.sans(13.0), color: .Some(rgb(MUTED)), hover_color: .Some(rgb(TEXT))
             bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(0x171717)), pressed_bg: .Some(rgb(0x212121))
         })
+        if a.fonts {
+            let on = a.term.open
+            let icon_st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { rgb(0x212121) } else { ui.Color.clear() }), hover_bg: .Some(rgb(0x171717)), pressed_bg: .Some(rgb(0x212121)) })
+            v.row("terminal", ui.Box { w: .Fixed(28.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: icon_st }) { mut v =>
+                v.on_click(.TermToggle)
+                label(mut v, "i", "\u{f489}", icon_font(15.0), if on { TEXT } else { MUTED })
+            }
+            v.describe_click_label("Terminal")
+        }
         v.button_styled("open", "Ouvrir", st, .AskOpen)
     }
 }
 
+/// Closes or opens every folder, whichever is useful now.
+priv fn fold_button(a: App, mut v: ui.View<Msg>) {
+    let open = a.tree.any_open()
+    let folders = false
+    for i in a.tree.items { if i.dir { folders = true } }
+    if !folders { return }
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESSED)) })
+    v.row("fold", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.FoldAll)
+        let sign = if a.fonts { if open { COLLAPSE_ALL } else { EXPAND_ALL } } else if open { "−" } else { "+" }
+        label(mut v, "i", sign, if a.fonts { icon_font(15.0) } else { a.sans(15.0) }, MUTED)
+    }
+    v.describe_click_label(if open { "Tout replier" } else { "Tout déplier" })
+}
+
 priv fn side(a: App, mut v: ui.View<Msg>) {
     v.col("tree", ui.Box { w: .Fixed(SIDE_W), h: .Fill }) { mut v =>
-        let head = v.style(ui.Style { pad: ui.Insets.xy(16.0, 0.0) })
-        v.row("head", ui.Box { h: .Fixed(BAR_H), align: .Center, style: head }) { mut v =>
+        let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+        v.row("head", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: 6.0, style: head }) { mut v =>
             label(mut v, "t", "Fichiers", a.medium(13.0), TEXT)
             v.space()
             let n = a.git.count()
             let note = if a.git.state is .Unavailable { "git indisponible" } else if n == 0 { "" } else if n == 1 { "1 modifié" } else { "$n modifiés" }
             if !note.is_empty() { label(mut v, "n", note, a.sans(12.0), FAINT) }
+            fold_button(a, mut v)
         }
         v.stack("side", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             v.stack("items", ui.Box { h: .Fill }) { mut v => side_marks(mut v, a, a.tree) }
@@ -251,14 +276,91 @@ priv fn tool_bar(a: App, mut v: ui.View<Msg>) {
         }
         if !a.notice.is_empty() { label(mut v, "note", a.notice, a.sans(12.0), WARNING) }
         v.space()
-        if a.file.added + a.file.removed > 0 {
+        if a.mode is .Preview && a.preview.known {
+            label(mut v, "facts", facts(a), a.sans(12.0), FAINT)
+            if !a.preview.pages.is_empty() { zoom_control(a, mut v) }
+        }
+        if a.has_code() && a.file.added + a.file.removed > 0 {
             let st = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } })
             v.row("count", ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
                 if a.file.added > 0 { label(mut v, "plus", "+${a.file.added}", a.medium(12.0), SUCCESS) }
                 if a.file.removed > 0 { label(mut v, "minus", "−${a.file.removed}", a.medium(12.0), DANGER) }
             }
         }
-        segments(a, mut v)
+        if a.has_code() { segments(a, mut v) }
+    }
+}
+
+/// "1920 × 1080 · 240 Ko", or the number of pages.
+priv fn facts(a: App) -> str {
+    let size = size_text(a.preview.size)
+    if a.preview.pages.is_empty() || a.preview.kind is .Thumbnail { return size }
+    if a.preview.kind is .Pages {
+        let n = a.preview.pages.len()
+        let (first, _, _) = a.shown_pages()
+        return if n == 1 { "1 page · $size" } else { "${first + 1} / $n pages · $size" }
+    }
+    let p = a.preview.pages[0].clone()
+    "${p.w.to_u64()} × ${p.h.to_u64()} · $size"
+}
+
+priv fn zoom_control(a: App, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 6.0, border_w: 0.5, border: .Some(rgb(EDGE)) })
+    v.row("zoom", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st }) { mut v =>
+        zoom_button(a, mut v, "less", "−", 28.0, -1)
+        zoom_button(a, mut v, "fit", "${a.zoom_percent()} %", 52.0, 0)
+        zoom_button(a, mut v, "more", "+", 28.0, 1)
+    }
+}
+
+priv fn zoom_button(a: App, mut v: ui.View<Msg>, key: str, text: str, w: f32, by: i64) {
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(PRESSED)), pressed_bg: .Some(rgb(EDGE_STRONG)) })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Zoom(by))
+        label(mut v, "t", text, a.sans(if w > 30.0 { 12.0 } else { 14.0 }), MUTED)
+    }
+}
+
+/// The pages of a document, or one picture, over the panel.
+priv fn pages(a: App, mut v: ui.View<Msg>) {
+    let (first, end, y) = a.shown_pages()
+    let wide = a.view_w()
+    let at = ui.ListAt { first, end, anchor: first, top: y, sticky: .None, count: a.preview.pages.len() }
+    v.list("pages", ui.Box { h: .Fill }, at) { mut v =>
+        for i in first..end {
+            let (w, h) = a.page_box(i)
+            let over = std.num.max(w + 48.0 - wide, 0.0)
+            let x = if over > 0.0 { 24.0 - a.left } else { (wide - w) / 2.0 }
+            v.row_ix(i, ui.Box { h: .Fixed(h + PAGE_GAP), align: .Start }) { mut v =>
+                let p = a.preview.pages[i].clone()
+                page_image(a, mut v, p, x, w, h)
+            }
+        }
+    }
+}
+
+priv fn page_image(a: App, mut v: ui.View<Msg>, p: Page, x: f32, w: f32, h: f32) {
+    // Padding cannot be negative: a picture that starts left of the view is held by its right edge.
+    let pad = v.style(ui.Style { pad: ui.Insets { left: std.num.max(x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } })
+    let hold = if x < 0.0 { ui.Box { w: .Fixed(std.num.max(w + x, 1.0)), h: .Fixed(h), justify: .End } } else { ui.Box { w: .Fill, h: .Fixed(h), style: pad } }
+    v.row("place", hold) { mut v =>
+        if p.image.is_none() {
+            let blank = v.style(ui.Style { bg: .Some(rgb(0x1f1f1f)), radius: 2.0 })
+            v.col("blank", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: blank }) { mut v =>
+                if p.failed { label(mut v, "t", "Impossible à afficher", a.sans(13.0), FAINT) }
+            }
+        } else { v.image("image", ui.Size { w, h }, p.image) }
+    }
+}
+
+/// A file with nothing to show: what it is, and a way out.
+priv fn no_picture(a: App, mut v: ui.View<Msg>) {
+    v.col("nothing", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        let name = std.path.file_name(a.file.path) ?? ""
+        if a.fonts { label(mut v, "icon", file_icon(name).glyph, icon_font(40.0), GHOST) }
+        label(mut v, "name", shorten(name, 60), a.medium(13.0), TEXT)
+        label(mut v, "why", "Pas d'aperçu pour ce format · ${size_text(a.preview.size)}", a.sans(13.0), FAINT)
+        button(a, mut v, "show", "Afficher dans le Finder", false, .Reveal)
     }
 }
 
@@ -295,6 +397,14 @@ priv fn home(a: App, mut v: ui.View<Msg>) {
 priv fn code(a: App, mut v: ui.View<Msg>) {
     let cw = v.measure_text("00000000000000000000", a.mono()) / 20.0
     let note = empty_note(a)
+    if a.mode is .Preview {
+        v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
+            if a.preview.known { if a.preview.pages.is_empty() { no_picture(a, mut v) } else { pages(a, mut v) } }
+        }
+        v.on_input { move ev => if passes(a, ev) { .Pass } else { .Send(.Code(move ev, cw)) } }
+        v.describe_label("Aperçu")
+        return
+    }
     v.stack("code", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
         v.stack("lines", ui.Box { h: .Fill }) { mut v => code_marks(mut v, a, a.file) }
         if note.is_empty() {
@@ -438,6 +548,31 @@ priv fn palette(a: App, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn terminal(a: App, mut v: ui.View<Msg>) {
+    if !a.term.open { return }
+    v.col("term", ui.Box { h: .Fixed(a.term.h), style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
+        v.rect("edge", ui.Box { h: .Fixed(0.5), style: v.style(ui.Style { bg: .Some(rgb(EDGE)) }) })
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
+        v.row("bar", ui.Box { h: .Fixed(TERM_BAR - 0.5), align: .Center, gap: 8.0, style: pad }) { mut v =>
+            label(mut v, "t", "Terminal", a.medium(12.0), MUTED)
+            v.space()
+            let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESSED)) })
+            v.row("close", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.TermToggle)
+                label(mut v, "x", "×", a.sans(15.0), FAINT)
+            }
+            v.describe_click_label("Fermer le terminal")
+        }
+        v.on_input_masked(ui.InputMask.pointer()) { move ev => if ev.kind is .Move && !a.gripping() { .Pass } else { .Send(.TermGrip(move ev)) } }
+        v.stack("shell", ui.Box { h: .Fill }) { mut v => ui.terminal.view_pane(a.term.pane, mut v) }
+        v.on_input { move ev => if term_passes(ev) { .Pass } else { .Send(.TermInput(move ev)) } }
+        v.describe_label("Terminal")
+    }
+}
+
+/// The shell, to give it the keyboard.
+pub fn term_id() -> ui.Id { ui.key("root").child("page").child("shell").child("panel").child("main").child("term").child("shell") }
+
 priv fn question(a: App, mut v: ui.View<Msg>) {
     let .Some(ask) = a.ask else { return }
     let name = std.path.file_name(a.file.path) ?? ""
@@ -485,16 +620,27 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                     if a.has_tree() { side(a, mut v) }
                     v.col("main", ui.Box { h: .Fill }) { mut v =>
                         if a.shows() { tool_bar(a, mut v); code(a, mut v) } else { home(a, mut v) }
+                        terminal(a, mut v)
                     }
                 }
                 // Drawn last, over the panel: its edge and the rules between its parts.
                 v.stack("rules", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 10.0, border_w: 0.5, border: .Some(rgb(EDGE)) }) }) { mut v =>
-                    let h = a.view_h() + BAR_H
+                    let h = a.side_h() + BAR_H
                     if a.has_tree() { fill(mut v, SIDE_W - 0.5, 0.0, 0.5, h, rgb(EDGE)) }
                     if a.shows() { fill(mut v, a.side_w(), BAR_H - 0.5, a.view_w(), 0.5, rgb(EDGE)) }
                 }
                 v.decorative()
             }
+        }
+        v.key(ui.KeyIn.Char { ch: 'j' }, cmd, .TermToggle)
+        v.key(ui.KeyIn.Char { ch: '`' }, ui.Mods { ctrl: true }, .TermToggle)
+        if a.mode is .Preview {
+            // The digit row of a French keyboard gives 'à' for 0 and has '=' where others have '+'.
+            v.key(ui.KeyIn.Char { ch: '=' }, cmd, .Zoom(1))
+            v.key(ui.KeyIn.Char { ch: '+' }, cmd, .Zoom(1))
+            v.key(ui.KeyIn.Char { ch: '0' }, cmd, .Zoom(0))
+            v.key(ui.KeyIn.Char { ch: 0xe0 }, cmd, .Zoom(0))
+            v.key(ui.KeyIn.Char { ch: '-' }, cmd, .Zoom(-1))
         }
         if a.has_tree() { v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .FindOpen) }
         palette(a, mut v)

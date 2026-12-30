@@ -80,12 +80,10 @@ pub fn find_text(root: str, files: Vec<str>, query: str, stop: () -> bool) -> (V
     let out: Vec<Hit> = []
     if query.trim().len() < 2 { return (out, true) }
     let exact = has_capital(query)
-    let buf = std.bytes.Bytes.new()
     for path in files {
         if stop() { return (out, false) }
-        buf.clear()
-        let ok = try { std.sys.Fs.read_into(std.path.join(root, path), mut buf)?; true } catch { std.sys.IoError { .. } => false }
-        if !ok || buf.len() > MAX_BYTES { continue }
+        // Refuses larger files before reading them.
+        let buf = std.sys.Fs.read_regular_bounded(std.path.join(root, path), MAX_BYTES) catch { std.sys.IoError { .. } => continue }
         let head = std.num.min(buf.len(), 8192)
         if std.bytes.count_byte(buf.view_of()[0..head], 0) > 0 { continue }
         let text = buf.to_str() catch { std.Malformed { .. } => continue }

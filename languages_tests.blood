@@ -1,0 +1,134 @@
+namespace bloodcode
+
+/// The tone of the first place `word` appears on line `line`.
+priv fn tone_of(path: str, text: str, line: u64, word: str) -> syntax.Tone {
+    let b = Buffer.new(text.clone())
+    let c = Colors.new(path)
+    c.prepare(b, b.line_count() + 1)
+    let at = b.line(line).find(word) ?? 9999
+    let last: u64 = 0
+    for s in c.spans(b, line) {
+        // Pieces are in order, never empty and never overlap.
+        assert s.start >= last && s.end > s.start && s.end <= b.line(line).len()
+        last = s.end
+        if at >= s.start && at < s.end { return s.tone }
+    }
+    .Plain
+}
+
+test "HTML colours tags, attributes, comments, and the languages inside" {
+    let page = "<!-- un\ndeux -->\n<a href=\"x\" class='y'>if &amp;</a>\n<script>\nconst n = 1\n</script>\n<style>\na { color: red }\n</style>\n<p>fin</p>"
+    assert tone_of("a.html", page, 1, "deux") == .Comment
+    assert tone_of("a.html", page, 2, "a") == .Function
+    assert tone_of("a.html", page, 2, "href") == .Property
+    assert tone_of("a.html", page, 2, "x") == .StringLit
+    assert tone_of("a.html", page, 2, "if") == .Plain
+    assert tone_of("a.html", page, 2, "&amp;") == .Constant
+    assert tone_of("a.html", page, 4, "const") == .Keyword
+    assert tone_of("a.html", page, 7, "color") == .Property
+    assert tone_of("a.html", page, 9, "p") == .Function
+    // An attribute can go on over several lines, and a script can hold on one.
+    assert tone_of("a.html", "<a title=\"un\ndeux\" id=\"z\">", 1, "deux") == .StringLit
+    assert tone_of("a.html", "<a title=\"un\ndeux\" id=\"z\">", 1, "id") == .Property
+    assert tone_of("a.html", "<script>let a = 1</script><b>x</b>", 0, "let") == .Keyword
+    assert tone_of("a.html", "<script>let a = 1</script><b>x</b>", 0, "b>") == .Function
+    assert tone_of("a.vue", "<template>\n<p>{{ nom }}</p>\n</template>\n<script setup lang=\"ts\">\ninterface A {}\n</script>", 4, "interface") == .Keyword
+    assert tone_of("a.xml", "<?xml version=\"1.0\"?><a/>", 0, "xml") == .Keyword
+}
+
+test "CSS tells selectors, properties and values apart, nested or not" {
+    let sheet = "@media (min-width: 10px) {\n  .carte:hover, #id > a {\n    --marge: 4px;\n    color: #ff0 /* note */;\n    margin: calc(1px + var(--marge)) \"x\";\n  }\n}"
+    assert tone_of("a.css", sheet, 0, "@media") == .Keyword
+    assert tone_of("a.css", sheet, 1, ".carte") == .Type
+    assert tone_of("a.css", sheet, 1, "#id") == .Type
+    assert tone_of("a.css", sheet, 1, "a {") == .Function
+    assert tone_of("a.css", sheet, 2, "--marge") == .Property
+    assert tone_of("a.css", sheet, 2, "4px") == .Number
+    assert tone_of("a.css", sheet, 3, "color") == .Property
+    assert tone_of("a.css", sheet, 3, "#ff0") == .Number
+    assert tone_of("a.css", sheet, 3, "note") == .Comment
+    assert tone_of("a.css", sheet, 4, "calc") == .Function
+    assert tone_of("a.css", sheet, 4, "\"x\"") == .StringLit
+    assert tone_of("a.scss", ".a {\n  // note\n  &:hover { color: $$bleu; }\n}", 1, "note") == .Comment
+    assert tone_of("a.scss", ".a {\n  // note\n  &:hover { color: $$bleu; }\n}", 2, "color") == .Property
+    assert tone_of("a.scss", "$$bleu: #00f;", 0, "$$bleu") == .Variable
+    assert tone_of("a.css", "/* un\ndeux */ a {}", 1, "deux") == .Comment
+    assert tone_of("a.css", "a {\n  grid-area:\n    haut;\n  color: red }", 3, "color") == .Property
+}
+
+test "Markdown colours titles, code, links and fenced languages" {
+    let t = "---\ntitle: x\n---\n# Titre\nun `code` et [lien](http://a.b) **gras**\n- point\n> cite\n```ts\nconst a = 1\n```\nfin const"
+    assert tone_of("a.md", t, 1, "title") == .Property
+    assert tone_of("a.md", t, 3, "Titre") == .Function
+    assert tone_of("a.md", t, 4, "code") == .StringLit
+    assert tone_of("a.md", t, 4, "lien") == .Constant
+    assert tone_of("a.md", t, 4, "http") == .Comment
+    assert tone_of("a.md", t, 4, "gras") == .Type
+    assert tone_of("a.md", t, 5, "-") == .Keyword
+    assert tone_of("a.md", t, 6, ">") == .Keyword
+    assert tone_of("a.md", t, 8, "const") == .Keyword
+    assert tone_of("a.md", t, 10, "const") == .Plain
+    assert tone_of("README.md", "un_nom_long et 2 * 3 * 4", 0, "nom") == .Plain
+    // A fence in an unknown language still ends where it should.
+    assert tone_of("a.md", "```zzz\n# non\n```\n# oui", 1, "non") == .StringLit
+    assert tone_of("a.md", "```zzz\n# non\n```\n# oui", 3, "oui") == .Function
+}
+
+test "each language knows its words, comments and strings" {
+    assert tone_of("a.go", "func Lire(n int) error { return nil } // note", 0, "func") == .Keyword
+    assert tone_of("a.go", "func Lire(n int) error { return nil } // note", 0, "Lire") == .Function
+    assert tone_of("a.go", "func Lire(n int) error { return nil } // note", 0, "int") == .Type
+    assert tone_of("a.go", "func Lire(n int) error { return nil } // note", 0, "nil") == .Constant
+    assert tone_of("a.go", "func Lire(n int) error { return nil } // note", 0, "note") == .Comment
+    assert tone_of("a.go", "x := `un\ndeux`\nvar y", 1, "deux") == .StringLit
+    assert tone_of("a.go", "x := `un\ndeux`\nvar y", 2, "var") == .Keyword
+    assert tone_of("A.java", "@Override public class Nom {}", 0, "@Override") == .Keyword
+    assert tone_of("A.java", "@Override public class Nom {}", 0, "Nom") == .Type
+    assert tone_of("a.cs", "namespace X; /* a\nb */ using System;", 1, "using") == .Keyword
+    assert tone_of("a.php", "<?php function a($$nom) { echo 'x'; } # note", 0, "$$nom") == .Variable
+    assert tone_of("a.php", "<?php function a($$nom) { echo 'x'; } # note", 0, "function") == .Keyword
+    assert tone_of("a.rb", "def lire(x) # note\n  :nom\nend", 0, "def") == .Keyword
+    assert tone_of("a.rb", "def lire(x) # note\n  :nom\nend", 1, ":nom") == .Constant
+    assert tone_of("a.lua", "local a = 1 -- note\n--[[ un\ndeux ]] return", 0, "note") == .Comment
+    assert tone_of("a.lua", "local a = 1 -- note\n--[[ un\ndeux ]] return", 2, "deux") == .Comment
+    assert tone_of("a.lua", "local a = 1 -- note\n--[[ un\ndeux ]] return", 2, "return") == .Keyword
+    assert tone_of("a.ex", "defmodule A do\n@doc \"\"\"\nun\n\"\"\"\nend", 2, "un") == .StringLit
+    assert tone_of("a.hs", "main = do -- note", 0, "note") == .Comment
+    assert tone_of("a.tf", "resource \"a\" \"b\" {\n  nom = true # note\n}", 1, "true") == .Constant
+    assert tone_of("a.proto", "message A { string nom = 1; }", 0, "message") == .Keyword
+    assert tone_of("a.graphql", "type A { nom: String! } # note", 0, "type") == .Keyword
+    assert tone_of("a.ps1", "Function Lire { $$Nom } <# a\nb #>", 0, "Function") == .Keyword
+    assert tone_of("a.r", "f <- function(x) TRUE # note", 0, "function") == .Keyword
+    assert tone_of("a.pl", "my $$x = 'a'; # note", 0, "my") == .Keyword
+    assert tone_of("Dockerfile", "FROM node:20 AS base\nRUN npm i # note", 0, "FROM") == .Keyword
+    assert tone_of("Makefile", "all: a.o # note\n\t@echo $$(CC)", 0, "note") == .Comment
+    assert tone_of("a.ini", "[section]\nnom = 1 ; note", 0, "section") == .Type
+    assert tone_of("a.ini", "[section]\nnom = 1 ; note", 1, "nom") == .Property
+    assert tone_of(".env", "CLE=valeur\n# note", 0, "CLE") == .Property
+    assert tone_of(".env", "CLE=valeur\n# note", 1, "note") == .Comment
+}
+
+test "known names without an extension find their language" {
+    assert tone_of(".zshrc", "export A=1 # note", 0, "note") == .Comment
+    assert tone_of(".gitignore", "# note", 0, "note") == .Comment
+    assert tone_of("a.pyi", "def a(): pass", 0, "def") == .Keyword
+    assert tone_of("Cargo.lock", "[[package]]\nname = \"a\"", 1, "\"a\"") == .StringLit
+    assert !Colors.new("notes.txt").active()
+}
+
+test "odd input never breaks the pieces" {
+    let odd = "é\"'`<{[( \\ $$ @ # -- /* ]] */ ``` </script <!-- 日本 --> &x; 0x 1.2.3 ''' \"\"\" <# :: $$( ~~~ --- }"
+    for ext in ["html", "vue", "xml", "css", "scss", "md", "go", "java", "cs", "php", "rb", "lua", "ex", "hs", "tf", "ps1", "pl", "ini", "graphql", "proto", "r", "zig", "dart", "scala", "nix"] {
+        let b = Buffer.new("$odd\n$odd\n\n$odd")
+        let c = Colors.new("a.$ext")
+        c.prepare(b, 5)
+        for l in 0..4u64 {
+            let last: u64 = 0
+            for s in c.spans(b, l) {
+                assert s.start >= last && s.end > s.start && s.end <= b.line(l).len()
+                assert b.line(l).is_char_boundary(s.start) && b.line(l).is_char_boundary(s.end)
+                last = s.end
+            }
+        }
+    }
+}

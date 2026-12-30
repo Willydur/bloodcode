@@ -63,3 +63,39 @@ test "a deleted folder stays listed with its files" {
         assert t.items[2].mark == 'D' && t.items[2].path == "src/a.txt"
     }
 }
+
+test "every folder opens at once except the ignored ones, then all close" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        sample(d.path())?
+        std.sys.Fs.make_dir_all(d.join("src/a/b")?)?
+        std.sys.write_text(d.join("src/a/b/fond.txt")?, "")?
+        // A link back to the top must not be followed for ever.
+        sh("ln", ["-s", d.path().clone(), d.join("src/boucle")?])?
+        let a = App.new()
+        a.update(.OpenPath(d.path().clone()))
+        a.update(.Git(read_git(d.path())))
+        a.update(.FoldAll)
+        assert names(a.tree) == "build src a b fond.txt boucle a.txt neuf.txt parti.txt .gitignore README.md trace.log"
+        assert !a.tree.items[0].open && a.tree.items[3].open && !a.tree.items[5].open
+        a.update(.FoldAll)
+        assert names(a.tree) == "build src .gitignore README.md trace.log" && !a.tree.any_open()
+        // One open folder is enough for the button to close.
+        a.update(.PickItem(1))
+        a.update(.FoldAll)
+        assert !a.tree.any_open()
+    }
+}
+
+test "a very large project opens only so many folders, the nearest first" {
+    provide { std.sys.Host } {
+        let d = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        std.sys.Fs.make_dir_all(d.join("a/dedans")?)?
+        for i in 0..MAX_UNFOLDED { std.sys.Fs.make_dir_all(d.join("n$i")?)? }
+        let t = Tree.new(d.path())
+        assert !t.unfold_all(GitInfo {})
+        assert t.items[0].name == "a" && t.items[0].open && !t.items[1].open
+    }
+}

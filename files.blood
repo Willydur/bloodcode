@@ -10,6 +10,8 @@ pub struct Stamp { pub inode: u64, pub len: u64, pub modified: i64 }
 
 pub enum LoadResult {
     Loaded { text: str, read_only: bool, stamp: Option<Stamp> }
+    /// Not text: its size, and what is on disk.
+    Binary { size: u64, stamp: Option<Stamp> }
     Failed(str)
 }
 
@@ -34,15 +36,26 @@ pub fn explain(kind: std.sys.IoKind) -> str {
     }
 }
 
+/// Whether the file's first bytes hold a zero, which text never does.
+priv fn starts_binary(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(target(path), .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let head = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 0, 8192, mut head)?
+        std.bytes.count_byte(head.view_of(), 0) > 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
 pub fn load_file(path: str) -> LoadResult needs { std.sys.Fs } {
     let at = stamp(path)
+    // A film of several gigabytes is not read to learn that it is not text.
+    if starts_binary(path) { return .Binary { size: if at is .Some(s) { s.len } else { 0 }, stamp: at } }
     let bytes = std.sys.Fs.read_regular_bounded(target(path), MAX_READ_BYTES) catch {
         std.sys.IoError { kind, .. } => return .Failed("Impossible d'ouvrir : ${explain(kind)}")
     }
     let n = bytes.len()
-    let head = std.num.min(n, 8192)
-    if std.bytes.count_byte(bytes.view_of()[0..head], 0) > 0 { return .Failed("Fichier binaire, pas d'aperçu") }
-    let text = bytes.to_str() catch { std.Malformed { .. } => return .Failed("Ce fichier n'est pas en UTF-8, pas d'aperçu") }
+    let text = bytes.to_str() catch { std.Malformed { .. } => return .Binary { size: n, stamp: at } }
     .Loaded { text: move text, read_only: n > MAX_EDIT_BYTES, stamp: at }
 }
 

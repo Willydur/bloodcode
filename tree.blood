@@ -37,6 +37,46 @@ pub fn Tree.toggle(mut t: Tree, i: u64, g: GitInfo) needs { std.sys.Fs } {
     t.refresh(g)
 }
 
+pub fn Tree.any_open(t: Tree) -> bool {
+    for i in t.items { if i.open { return true } }
+    false
+}
+
+pub fn Tree.fold_all(mut t: Tree, g: GitInfo) needs { std.sys.Fs } {
+    t.open = Set.new()
+    t.refresh(g)
+}
+
+/// Every open folder is read again when the disk changes, so their number is limited.
+priv const MAX_UNFOLDED: u64 = 1000
+
+/// Opens every folder except the ignored ones, nearest first. False when the project has more
+/// folders than can be kept open. Links are left alone: they can lead back to where they are.
+pub fn Tree.unfold_all(mut t: Tree, g: GitInfo) -> bool needs { std.sys.Fs } {
+    let level: Vec<str> = [""]
+    let whole = true
+    let count: u64 = 0
+    while !level.is_empty() && whole {
+        let below: Vec<str> = []
+        for dir in level {
+            let base = if dir.is_empty() { t.root.clone() } else { t.full_path(dir) }
+            let entries = std.sys.Fs.list(base) catch { std.sys.IoError { .. } => [] }
+            for e in entries {
+                if !(e.kind is .Dir) || e.name == ".git" { continue }
+                let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+                if g.ignored(path) { continue }
+                if count == MAX_UNFOLDED { whole = false; break }
+                count += 1
+                t.open.insert(path.clone())
+                below.push(move path)
+            }
+        }
+        level = move below
+    }
+    t.refresh(g)
+    whole
+}
+
 priv struct Found { name: str, key: str, dir: bool }
 
 priv fn list_into(t: Tree, g: GitInfo, gone: Vec<str>, dir: str, depth: u64, mut out: Vec<Item>) needs { std.sys.Fs } {

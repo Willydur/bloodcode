@@ -30,6 +30,8 @@ VSCode est trop lourd et plein d'extensions inutiles pour le besoin réel : une 
 - **Diff** : dans la même zone, sur une colonne, lignes retirées et ajoutées. Il compare le texte affiché, même non enregistré, au dernier commit. Il est en lecture seule : on édite dans la vue Code.
 - **Édition** : saisie, accents et touches mortes, curseur, sélection clavier et souris, copier/couper/coller, annuler/rétablir, Tab, Cmd+S. Un point signale un fichier non enregistré.
 - **Recherche** (ajoutée ensuite) : Cmd+P cherche dans le nom des fichiers et dans leur contenu, sans les fichiers ignorés par git.
+- **Terminal** (ajouté ensuite, à la demande) : un seul, en bas, avec le shell de l'utilisateur ouvert dans le projet. Fermer le panneau laisse le shell en marche ; quitter l'arrête. Ce qu'un programme affiche ne peut ni remplir le presse-papiers ni ouvrir de lien.
+- **Aperçus** (ajoutés ensuite) : images, SVG et PDF dessinés par macOS, en arrière-plan ; seules les pages proches de l'écran sont gardées. Pour les autres formats, la vignette du système quand elle existe.
 - **Apparence** : un seul thème sombre, qui suit la direction artistique d'Anomaly telle qu'on la voit dans la version web d'OpenCode (demande du 2026-12-30).
 
 ## Protection du texte
@@ -38,18 +40,18 @@ VSCode est trop lourd et plein d'extensions inutiles pour le besoin réel : une 
 - Si le fichier change sur le disque : rechargement automatique s'il n'y a rien à perdre, sinon on demande. On revérifie juste avant d'enregistrer.
 - L'enregistrement écrit un fichier temporaire puis le renomme, en gardant les permissions. Un échec s'affiche et le texte reste en mémoire.
 - Les fins de ligne d'origine sont conservées.
-- Fichier binaire ou non UTF-8 : message, pas d'ouverture. Au-delà de 5 Mo : lecture seule (choix de Claude).
+- Fichier binaire ou non UTF-8 : aperçu en lecture seule, jamais réécrit. Au-delà de 5 Mo : lecture seule (choix de Claude).
 
 ## Hors de cette version
 
-Commits, branches, onglets, deux fichiers côte à côte, extensions, terminal, autocomplétion, débogueur, réglages, Linux et Windows. Git est la suite la plus probable.
+Commits, branches, onglets, deux fichiers côte à côte, extensions, autocomplétion, débogueur, réglages, Linux et Windows. Git est la suite la plus probable.
 
 ## Contraintes
 
 - Blood 0.0.26, en pré-alpha : la version est fixée dans le projet, et une mise à jour peut demander des corrections.
 - macOS 15 ou plus, Apple Silicon.
 - Git est lu, jamais modifié. Le paquet `git` ne lit pas certains dépôts (`reftable`, index scindé, sparse index) : l'app affiche alors « changements indisponibles » et le reste fonctionne.
-- Le paquet `syntax` colore Blood, Rust, Swift, Kotlin, JS/TS, Python, Shell, JSON, C/C++, SQL, YAML/TOML et les patchs. HTML, CSS, Markdown et Go s'affichent sans couleur au départ.
+- Le paquet `syntax` colore les langages courants ; `languages.blood` ajoute les pages web, les feuilles de style, Markdown et une table d'autres langages.
 
 ## Approches
 

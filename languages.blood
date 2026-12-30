@@ -1,0 +1,703 @@
+/// Lexers for the languages `syntax` does not know: pages (HTML and what looks like it), style
+/// sheets, Markdown, and a table of languages that differ mostly by their words. Each reads one
+/// line at a time and keeps in `Lex` what the next line must know.
+namespace bloodcode
+
+@derive(Copy, Eq)
+pub enum Family { Toolkit, Page, Sheet, Prose, Words, Pairs }
+
+/// Where a line starts.
+@derive(Copy, Eq)
+priv enum Inside { Nothing, Comment, Tag, Quote(u8), Script, Style, Fence(u8), Front, Value }
+
+/// Everything a line needs from the ones above it.
+@derive(Copy)
+pub struct Lex {
+    pub family: Family = .Toolkit
+    /// `syntax`'s own state: the whole file's, or that of the script or fence being read.
+    pub inner: syntax.Lexer
+    priv inside: Inside = .Nothing
+    priv table: u8 = 0
+    /// Open braces in a sheet.
+    priv depth: u32 = 0
+    /// In a page: which element is opening. In a sheet: `//` comments are allowed.
+    priv flag: u8 = 0
+    /// Comment and quote state of the sheet inside a page.
+    priv sheet: Inside = .Nothing
+    /// Markdown front matter can only start on the first line.
+    priv first: bool = true
+}
+
+priv struct Table {
+    names: str
+    words: str
+    types: str = " "
+    constants: str = " true false null "
+    /// Line comment marks, separated by spaces.
+    line: str = "//"
+    open: str = "/*"
+    close: str = "*/"
+    quotes: str = "\"'"
+    /// Quotes whose text can go on over lines.
+    long: str = ""
+    /// `"""` holds text over lines.
+    triple: bool = false
+    /// Words match whatever their case.
+    loose: bool = false
+    /// `$name` is a variable.
+    dollar: bool = false
+    /// `:name` is a constant.
+    symbols: bool = false
+    /// A capital starts a type.
+    capitals: bool = true
+}
+
+priv const TABLES: [Table; 23] = [
+    Table { names: " go ", words: " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var ", types: " any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr ", constants: " true false nil iota ", long: "`" }
+    Table { names: " java groovy gradle ", words: " abstract assert break case catch class const continue default def do else enum extends final finally for goto if implements import instanceof interface native new non-sealed package permits private protected public record return sealed static strictfp super switch synchronized this throw throws transient try var volatile while yield ", types: " boolean byte char double float int long short void ", triple: true }
+    Table { names: " cs csx ", words: " abstract as async await base break case catch checked class const continue default delegate do else enum event explicit extern finally fixed for foreach get goto if implicit in init interface internal is lock namespace new operator out override params partial private protected public readonly record ref required return sealed set sizeof stackalloc static struct switch this throw try typeof unchecked unsafe using value var virtual volatile when where while with yield ", types: " bool byte char decimal double dynamic float int long nint nuint object sbyte short string uint ulong ushort void ", triple: true }
+    Table { names: " php phtml ", words: " <?php ?> abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum exit extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield ", types: " bool float int iterable mixed never object string void self parent ", line: "// #", dollar: true, loose: true }
+    Table { names: " rb rake gemspec gemfile rakefile podfile ", words: " alias and attr_accessor attr_reader attr_writer begin break case class def defined? do else elsif end ensure extend for if in include module next not or private protected public raise redo require require_relative rescue retry return self super then undef unless until when while yield ", constants: " true false nil __FILE__ __LINE__ ", line: "#", open: "=begin", close: "=end", quotes: "\"'`", symbols: true }
+    Table { names: " dart ", words: " abstract as assert async await base break case catch class const continue covariant default deferred do dynamic else enum export extends extension external factory final finally for get hide if implements import in interface is late library mixin new on operator part required rethrow return sealed set show static super switch sync this throw try typedef var when while with yield ", types: " bool double int num void Never ", triple: true }
+    Table { names: " scala sbt sc ", words: " abstract case catch class def do else enum export extends extension final finally for given if implicit import inline lazy match new object opaque override package private protected return sealed super then this throw trait try type using val var while with yield ", types: " Any AnyRef Boolean Byte Char Double Float Int Long Nothing Short String Unit ", triple: true }
+    Table { names: " zig zon ", words: " addrspace align allowzero and anyframe anytype asm async await break callconv catch comptime const continue defer else enum errdefer error export extern fn for if inline linksection noalias noinline nosuspend opaque or orelse packed pub resume return struct suspend switch test threadlocal try union unreachable usingnamespace var volatile while ", types: " anyerror bool comptime_float comptime_int f16 f32 f64 f128 i8 i16 i32 i64 i128 isize noreturn type u1 u8 u16 u32 u64 u128 usize void ", constants: " true false null undefined ", open: "", close: "" }
+    Table { names: " lua luau ", words: " and break do else elseif end for function goto if in local not or repeat return then until while ", constants: " true false nil self ", line: "--", open: "--[[", close: "]]", quotes: "\"'" }
+    Table { names: " ex exs ", words: " after alias and case catch cond def defdelegate defexception defguard defimpl defmacro defmodule defp defprotocol defstruct do else end fn for if import in not or quote raise receive require rescue super throw try unless unquote use when with ", constants: " true false nil ", line: "#", open: "", close: "", triple: true, symbols: true }
+    Table { names: " hs lhs elm purs ", words: " as case class data default deriving do else forall foreign hiding if import in infix infixl infixr instance let mdo module newtype of port qualified rec then type where ", constants: " True False Nothing ", line: "--", open: "{-", close: "-}", quotes: "\"" }
+    Table { names: " tf tfvars hcl ", words: " data dynamic for for_each if in locals module moved output provider provisioner resource terraform variable ", types: " any bool list map number object set string tuple ", line: "# //", quotes: "\"", capitals: false }
+    Table { names: " proto ", words: " enum extend extensions import message oneof option optional package public repeated required reserved returns rpc service stream syntax to weak ", types: " bool bytes double fixed32 fixed64 float int32 int64 map sfixed32 sfixed64 sint32 sint64 string uint32 uint64 " }
+    Table { names: " graphql gql graphqls ", words: " directive enum extend fragment implements input interface mutation on query repeatable scalar schema subscription type union ", types: " Boolean Float ID Int String ", line: "#", open: "", close: "", quotes: "\"", triple: true, dollar: true }
+    Table { names: " ps1 psm1 psd1 ", words: " begin break catch class continue data do dynamicparam else elseif end enum exit filter finally for foreach function hidden if in param process return static switch throw trap try until using while ", constants: " $$true $$false $$null ", line: "#", open: "<#", close: "#>", dollar: true, loose: true, capitals: false }
+    Table { names: " r rmd rprofile ", words: " break else for function if in library next repeat require return source while ", constants: " TRUE FALSE NULL NA NaN Inf ", line: "#", open: "", close: "", quotes: "\"'`" }
+    Table { names: " pl pm t ", words: " and cmp do else elsif eq foreach for ge given gt if last le local lt my ne next no not or our package print redo require return say state sub undef unless until use when while x xor ", line: "#", open: "", close: "", dollar: true }
+    Table { names: " dockerfile containerfile ", words: " add arg as cmd copy entrypoint env expose from healthcheck label maintainer onbuild run shell stopsignal user volume workdir ", line: "#", open: "", close: "", dollar: true, loose: true, capitals: false }
+    Table { names: " makefile gnumakefile mk mak ", words: " define else endef endif export ifdef ifeq ifndef ifneq include override unexport vpath .PHONY ", line: "#", open: "", close: "", dollar: true, capitals: false }
+    Table { names: " nix ", words: " assert else if in inherit let or rec then with ", types: " builtins import ", line: "#", long: "", quotes: "\"", capitals: false }
+    Table { names: " clj cljs cljc edn lisp el scm rkt ", words: " def defmacro defmethod defmulti defn defn- defonce defprotocol defrecord defun do else fn if if-let lambda let loop ns quote recur require setq when when-let ", constants: " true false nil t ", line: ";", open: "", close: "", quotes: "\"", symbols: true, capitals: false }
+    Table { names: " wgsl glsl hlsl metal vert frag comp cu cl sol v sv vhd ", words: " attribute break case cbuffer const constant contract continue default device discard do else emit enable enum event external fn for function fragment global highp if import in inout is kernel layout let loop lowp mapping mediump memory modifier module override payable pragma precision private public pure register return returns struct switch texture threadgroup uniform using var varying vertex view void while workgroup ", types: " address array bool bool2 bool3 bool4 bytes f16 f32 float float2 float3 float4 half i32 int int2 int3 int4 mat2 mat3 mat4 sampler sampler2D string u32 uint uint256 vec2 vec3 vec4 " }
+    Table { names: " gleam roc jl nim cr ex_ odin vala d hx ml mli fs fsx fsi ", words: " abstract alias and as assert begin break case catch class const continue def defer do elif else elsif end enum export extends external finally fn for from fun func function if implements import in inline interface let macro match member method module mut mutable namespace new object of open or override package private proc protected public pub rec ref return static struct super switch test then this throw to trait try type union unless until use using val var void when where while with yield ", types: " Bool Float Int String bool char double float int string unit ", constants: " true false null nil None nothing ", line: "// # --", open: "(*", close: "*)", triple: true }
+]
+
+/// File names that say their language without an extension.
+priv fn known_name(name: str) -> str {
+    match name {
+        ".zshrc" | ".zprofile" | ".zshenv" | ".bashrc" | ".bash_profile" | ".profile" | ".envrc" => "sh"
+        ".gitignore" | ".dockerignore" | ".npmignore" | ".prettierignore" | ".eslintignore" | ".gitattributes" | "codeowners" | ".env" | ".editorconfig" | ".npmrc" | ".gitconfig" | ".gitmodules" => "ini"
+        ".prettierrc" | ".babelrc" | ".eslintrc" | ".swcrc" | "bun.lock" | "flake.lock" | "composer.lock" => "json"
+        "cargo.lock" | "poetry.lock" | "uv.lock" | "pdm.lock" => "toml"
+        "yarn.lock" | "podfile.lock" => "yaml"
+        "go.mod" | "go.work" => "go"
+        _ => if name.starts_with(".env.") { "ini" } else if name.starts_with("dockerfile.") { "dockerfile" } else { extension(name) }
+    }
+}
+
+pub fn Lex.for_file(path: str) -> Lex { lexer_of(known_name(std.text.ascii_lower_str(std.path.file_name(path) ?? path))) }
+
+/// The lexer for a language's usual extension, or the name a Markdown fence gives it.
+priv fn lexer_of(name: str) -> Lex {
+    let none = syntax.start("")
+    match name {
+        "html" | "htm" | "xhtml" | "vue" | "svelte" | "astro" | "xml" | "svg" | "plist" | "xsd" | "xsl" | "xslt" | "rss" | "atom" | "storyboard" | "xib" | "csproj" | "props" | "targets" | "hbs" | "ejs" | "njk" => return Lex { family: .Page, inner: none }
+        "css" => return Lex { family: .Sheet, inner: none }
+        "scss" | "sass" | "less" | "pcss" | "postcss" => return Lex { family: .Sheet, inner: none, flag: 1 }
+        "md" | "mdx" | "markdown" | "mdc" => return Lex { family: .Prose, inner: none }
+        "ini" | "conf" | "cfg" | "env" | "properties" | "desktop" | "service" => return Lex { family: .Pairs, inner: none }
+        _ => {}
+    }
+    let known = match name {
+        "pyi" | "pyw" => "py"
+        "jsonl" | "ndjson" | "webmanifest" | "geojson" | "ipynb" | "map" => "json"
+        "golang" => "go"
+        "csharp" => "cs"
+        "ruby" => "rb"
+        "elixir" => "ex"
+        "docker" => "dockerfile"
+        "make" => "makefile"
+        "terraform" => "tf"
+        "powershell" => "ps1"
+        "haskell" => "hs"
+        "perl" => "pl"
+        "protobuf" => "proto"
+        _ => name.clone()
+    }
+    let inner = syntax.start(known)
+    if !(inner.language is .Plain) { return Lex { inner } }
+    if !known.is_empty() {
+        for i in 0..TABLES.len() { if TABLES[i].names.contains(" $known ") { return Lex { family: .Words, inner, table: i.to_u8() } } }
+    }
+    Lex { inner }
+}
+
+pub fn Lex.active(l: Lex) -> bool { !(l.family is .Toolkit) || !(l.inner.language is .Plain) }
+
+/// Adds the pieces of one line to `out` and moves on to the next line.
+pub fn Lex.line(mut l: Lex, text: str, mut out: Vec<syntax.Span>) {
+    match l.family {
+        .Toolkit => syntax.lex_line(mut l.inner, text, mut out)
+        .Page => page_line(mut l, text, mut out)
+        .Sheet => { let _ = sheet_part(mut l, text, 0, text.len(), mut out) }
+        .Prose => prose_line(mut l, text, mut out)
+        .Words => words_line(mut l, text, mut out)
+        .Pairs => pairs_line(text, mut out)
+    }
+    l.first = false
+}
+
+priv fn add(mut out: Vec<syntax.Span>, start: u64, end: u64, tone: syntax.Tone) {
+    if end > start { out.push(syntax.Span { start, end, tone }) }
+}
+
+priv fn letter_byte(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128 }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn name_byte(c: u8) -> bool { letter_byte(c) || digit(c) }
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// Whether `text` has `what` at `at`.
+priv fn has(text: str, at: u64, what: str) -> bool {
+    if what.is_empty() || at + what.len() > text.len() { return false }
+    for i in 0..what.len() { if text.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+/// Like `has`, for a lower-case `what`, whatever the case of `text`.
+priv fn has_loose(text: str, at: u64, what: str) -> bool {
+    if at + what.len() > text.len() { return false }
+    for i in 0..what.len() {
+        let c = text.byte(at + i)
+        if (if c >= 'A' && c <= 'Z' { c + 32 } else { c }) != what.byte(i) { return false }
+    }
+    true
+}
+
+/// Where `what` starts from `at` on, or `end`.
+priv fn seek(text: str, at: u64, end: u64, what: str) -> u64 {
+    let i = at
+    while i < end { if has(text, i, what) { return i }; i += 1 }
+    end
+}
+
+/// The end of a quoted text starting after its quote, and whether it was closed.
+priv fn quoted(text: str, from: u64, end: u64, quote: u8) -> (u64, bool) {
+    let i = from
+    while i < end {
+        let c = text.byte(i)
+        if c == '\\' && i + 1 < end { i = std.num.min(text.floor_char_boundary(i + 2), end); if i < end && !text.is_char_boundary(i) { i += 1 }; continue }
+        i += 1
+        if c == quote { return (i, true) }
+    }
+    (end, false)
+}
+
+priv fn name_end(text: str, from: u64, end: u64, dash: bool) -> u64 {
+    let i = from
+    while i < end && (name_byte(text.byte(i)) || (dash && text.byte(i) == '-')) { i += 1 }
+    i
+}
+
+/// The end of a number: digits, letters of its base or unit, and points between digits.
+priv fn number_end(text: str, from: u64, end: u64) -> u64 {
+    let i = from
+    while i < end && ((name_byte(text.byte(i)) && text.byte(i) < 128) || text.byte(i) == '%' || (text.byte(i) == '.' && i + 1 < end && digit(text.byte(i + 1)))) { i += 1 }
+    i
+}
+
+/// Runs an inner lexer on a part of a line.
+priv fn inner_part(mut l: Lex, text: str, from: u64, to: u64, mut out: Vec<syntax.Span>) {
+    let part: view str = text[from..to]
+    let found: Vec<syntax.Span> = []
+    syntax.lex_line(mut l.inner, part, mut found)
+    for s in found { add(mut out, from + s.start, from + s.end, s.tone) }
+}
+
+// Pages. `flag` is 1 while a <script> opens, 2 for a <style>, 0 otherwise.
+
+priv fn page_line(mut l: Lex, text: str, mut out: Vec<syntax.Span>) {
+    let n = text.len()
+    let i: u64 = 0
+    // A script's lexer must see its empty lines too.
+    if n == 0 && l.inside is .Script { inner_part(mut l, text, 0, 0, mut out) }
+    while i < n {
+        match l.inside {
+            .Comment => {
+                let end = seek(text, i, n, "-->")
+                let stop = std.num.min(end + 3, n)
+                add(mut out, i, stop, .Comment)
+                if end < n { l.inside = .Nothing }
+                i = stop
+            }
+            .Quote(q) => {
+                let k = i
+                while k < n && text.byte(k) != q { k += 1 }
+                if k < n { k += 1; l.inside = .Tag }
+                add(mut out, i, k, .StringLit)
+                i = k
+            }
+            .Tag => i = tag_part(mut l, text, i, mut out)
+            .Script | .Style => {
+                let script = l.inside is .Script
+                let end = i
+                while end < n && !has_loose(text, end, if script { "</script" } else { "</style" }) { end += 1 }
+                if script { inner_part(mut l, text, i, end, mut out) } else {
+                    let page = l
+                    l.inside = page.sheet
+                    let _ = sheet_part(mut l, text, i, end, mut out)
+                    l.sheet = l.inside
+                    l.inside = .Style
+                }
+                if end < n { l.inside = .Nothing; l.flag = 0 }
+                i = end
+            }
+            _ => i = prose_part(mut l, text, i, mut out)
+        }
+    }
+}
+
+/// Text between tags, up to the next tag.
+priv fn prose_part(mut l: Lex, text: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let n = text.len()
+    let i = from
+    while i < n {
+        let c = text.byte(i)
+        if c == '&' {
+            let e = i + 1
+            while e < n && (name_byte(text.byte(e)) || text.byte(e) == '#') { e += 1 }
+            if e < n && text.byte(e) == ';' && e > i + 1 { add(mut out, i, e + 1, .Constant); i = e + 1; continue }
+        }
+        if c == '{' || c == '}' { add(mut out, i, i + 1, .Punctuation) }
+        if c != '<' { i += 1; continue }
+        if has(text, i, "<!--") { l.inside = .Comment; return i }
+        let k = i + 1
+        if k < n && (text.byte(k) == '/' || text.byte(k) == '?' || text.byte(k) == '!') { k += 1 }
+        if k >= n || !letter_byte(text.byte(k)) { i += 1; continue }
+        let e = k
+        while e < n && (name_byte(text.byte(e)) || text.byte(e) == '-' || text.byte(e) == ':' || text.byte(e) == '.') { e += 1 }
+        add(mut out, i, k, .Punctuation)
+        let special = text.byte(i + 1) == '?' || text.byte(i + 1) == '!'
+        add(mut out, k, e, if special { .Keyword } else { .Function })
+        l.inside = .Tag
+        l.flag = 0
+        if k == i + 1 {
+            if e - k == 6 && has_loose(text, k, "script") { l.flag = 1; l.inner = syntax.start("js") }
+            if e - k == 5 && has_loose(text, k, "style") { l.flag = 2; l.sheet = .Nothing; l.depth = 0 }
+        }
+        return e
+    }
+    n
+}
+
+/// Attributes, up to the end of the tag.
+priv fn tag_part(mut l: Lex, text: str, from: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let n = text.len()
+    let i = from
+    while i < n {
+        let c = text.byte(i)
+        if c == '>' {
+            add(mut out, i, i + 1, .Punctuation)
+            let closed = i > 0 && text.byte(i - 1) == '/'
+            l.inside = if closed || l.flag == 0 { .Nothing } else if l.flag == 1 { .Script } else { .Style }
+            return i + 1
+        }
+        if c == '"' || c == '\'' {
+            let k = i + 1
+            while k < n && text.byte(k) != c { k += 1 }
+            if k >= n { add(mut out, i, n, .StringLit); l.inside = .Quote(c); return n }
+            // <script lang="ts">
+            if l.flag == 1 && (has(text, i + 1, "ts") || has(text, i + 1, "typescript")) { l.inner = syntax.start("ts") }
+            add(mut out, i, k + 1, .StringLit)
+            i = k + 1
+            continue
+        }
+        if letter_byte(c) || c == '@' || c == ':' || c == '#' {
+            let e = i + 1
+            while e < n && (name_byte(text.byte(e)) || text.byte(e) == '-' || text.byte(e) == ':' || text.byte(e) == '.' || text.byte(e) == '@') { e += 1 }
+            add(mut out, i, e, .Property)
+            i = e
+            continue
+        }
+        if !blank(c) && c < 128 { add(mut out, i, i + 1, .Punctuation) }
+        i += 1
+    }
+    n
+}
+
+// Style sheets. `inside` is `.Value` between a property's colon and its end.
+
+priv fn sheet_part(mut l: Lex, text: str, from: u64, end: u64, mut out: Vec<syntax.Span>) -> u64 {
+    let slashes = l.family is .Sheet && l.flag == 1
+    let i = from
+    while i < end {
+        if l.inside is .Comment {
+            let e = seek(text, i, end, "*/")
+            let stop = std.num.min(e + 2, end)
+            add(mut out, i, stop, .Comment)
+            if e < end { l.inside = .Nothing }
+            i = stop
+            continue
+        }
+        let c = text.byte(i)
+        if blank(c) { i += 1; continue }
+        if has(text, i, "/*") && i + 1 < end {
+            let e = seek(text, i + 2, end, "*/")
+            let stop = std.num.min(e + 2, end)
+            add(mut out, i, stop, .Comment)
+            // A comment left open forgets the value around it, which its next `;` or `}` settles.
+            if e >= end { l.inside = .Comment }
+            i = stop
+            continue
+        }
+        if slashes && has(text, i, "//") { add(mut out, i, end, .Comment); return end }
+        if c == '"' || c == '\'' {
+            let (e, _) = quoted(text, i + 1, end, c)
+            add(mut out, i, e, .StringLit)
+            i = e
+            continue
+        }
+        if c == '{' || c == '}' || c == ';' {
+            if c == '{' { l.depth += 1 } else if c == '}' && l.depth > 0 { l.depth -= 1 }
+            l.inside = .Nothing
+            add(mut out, i, i + 1, .Punctuation)
+            i += 1
+            continue
+        }
+        if c == '@' {
+            let e = name_end(text, i + 1, end, true)
+            add(mut out, i, e, .Keyword)
+            // What follows an at-rule reads like a value: (min-width: 10px).
+            l.inside = .Value
+            i = std.num.max(e, i + 1)
+            continue
+        }
+        if c == '$' || (c == '-' && has(text, i, "--")) {
+            let e = std.num.max(name_end(text, i + 1, end, true), i + 1)
+            add(mut out, i, e, if c == '-' && !(l.inside is .Value) { .Property } else { .Variable })
+            i = e
+            continue
+        }
+        if l.inside is .Value {
+            if c == '#' || digit(c) || (c == '.' && i + 1 < end && digit(text.byte(i + 1))) {
+                let e = std.num.max(number_end(text, i + 1, end), i + 1)
+                add(mut out, i, e, .Number)
+                i = e
+                continue
+            }
+            if letter_byte(c) {
+                let e = name_end(text, i, end, true)
+                let call = e < end && text.byte(e) == '('
+                let key = e < end && text.byte(e) == ':'
+                add(mut out, i, e, if call { .Function } else if key { .Property } else { .Constant })
+                i = e
+                continue
+            }
+        } else if letter_byte(c) || (c == '-' && i + 1 < end && letter_byte(text.byte(i + 1))) {
+            let e = name_end(text, i + 1, end, true)
+            if is_property(text, e, end) { add(mut out, i, e, .Property) } else { add(mut out, i, e, .Function) }
+            i = e
+            continue
+        } else if (c == '.' || c == '#') && i + 1 < end && (letter_byte(text.byte(i + 1)) || text.byte(i + 1) == '-') {
+            let e = name_end(text, i + 1, end, true)
+            add(mut out, i, e, .Type)
+            i = e
+            continue
+        } else if c == ':' {
+            // A colon after a property opens its value; in a selector it names a state.
+            if is_property(text, i, end) { l.inside = .Value; add(mut out, i, i + 1, .Punctuation); i += 1; continue }
+            let k = i + 1
+            while k < end && text.byte(k) == ':' { k += 1 }
+            let e = name_end(text, k, end, true)
+            add(mut out, i, e, .Keyword)
+            i = e
+            continue
+        }
+        if c < 128 { add(mut out, i, i + 1, .Punctuation) }
+        i += 1
+    }
+    end
+}
+
+/// Whether what ends at `at` is a property: a colon follows, and no `{` before the value ends.
+priv fn is_property(text: str, at: u64, end: u64) -> bool {
+    let i = at
+    while i < end && blank(text.byte(i)) { i += 1 }
+    if i >= end || text.byte(i) != ':' { return false }
+    while i < end {
+        let c = text.byte(i)
+        if c == ';' || c == '}' { return true }
+        if c == '{' { return i > at && text.byte(i - 1) == '#' }
+        i += 1
+    }
+    true
+}
+
+// Markdown.
+
+priv fn prose_line(mut l: Lex, text: str, mut out: Vec<syntax.Span>) {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n && blank(text.byte(i)) { i += 1 }
+    match l.inside {
+        .Front => {
+            if text.trim() == "---" { add(mut out, 0, n, .Comment); l.inside = .Nothing } else { inner_part(mut l, text, 0, n, mut out); front_key(text, mut out) }
+            return
+        }
+        .Fence(mark) => {
+            let k = i
+            while k < n && text.byte(k) == mark { k += 1 }
+            if k - i >= 3 && text[k..n].trim().is_empty() { add(mut out, i, n, .Comment); l.inside = .Nothing; return }
+            if l.inner.language is .Plain { add(mut out, i, n, .StringLit) } else { inner_part(mut l, text, 0, n, mut out) }
+            return
+        }
+        .Comment => {
+            let e = seek(text, 0, n, "-->")
+            add(mut out, 0, std.num.min(e + 3, n), .Comment)
+            if e < n { l.inside = .Nothing }
+            return
+        }
+        _ => {}
+    }
+    if l.first && text.trim() == "---" { add(mut out, 0, n, .Comment); l.inside = .Front; l.inner = syntax.start("yaml"); return }
+    if i >= n { return }
+    let c = text.byte(i)
+    if (c == '`' || c == '~') && has(text, i, if c == '`' { "```" } else { "~~~" }) {
+        let k = i
+        while k < n && text.byte(k) == c { k += 1 }
+        let e = name_end(text, k, n, true)
+        let lang = lexer_of(std.text.ascii_lower_str(text[k..e].clone()))
+        // Languages of the tables stay in one colour inside a fence.
+        l.inner = lang.inner
+        l.inside = .Fence(c)
+        add(mut out, i, n, .Comment)
+        return
+    }
+    if c == '#' {
+        let k = i
+        while k < n && text.byte(k) == '#' { k += 1 }
+        if k - i <= 6 && (k == n || blank(text.byte(k))) { add(mut out, i, k, .Keyword); add(mut out, k, n, .Function); return }
+    }
+    while i < n && text.byte(i) == '>' {
+        add(mut out, i, i + 1, .Keyword)
+        i += 1
+        while i < n && blank(text.byte(i)) { i += 1 }
+    }
+    if i < n {
+        let d = text.byte(i)
+        if (d == '-' || d == '*' || d == '+') && i + 1 < n && blank(text.byte(i + 1)) { add(mut out, i, i + 1, .Keyword); i += 1 } else if digit(d) {
+            let k = i
+            while k < n && digit(text.byte(k)) { k += 1 }
+            if k + 1 < n && (text.byte(k) == '.' || text.byte(k) == ')') && blank(text.byte(k + 1)) { add(mut out, i, k + 1, .Keyword); i = k + 1 }
+        } else if text[i..n].trim() == "---" || text[i..n].trim() == "***" { add(mut out, i, n, .Comment); return }
+    }
+    prose_text(mut l, text, i, mut out)
+}
+
+/// `syntax` colours YAML's values; the names before the colon are added here when it left them.
+priv fn front_key(text: str, mut out: Vec<syntax.Span>) {
+    let e = name_end(text, 0, text.len(), true)
+    if e == 0 || e >= text.len() || text.byte(e) != ':' { return }
+    let kept: Vec<syntax.Span> = [syntax.Span { start: 0, end: e, tone: .Property }]
+    for s in out { if s.start >= e { kept.push(s) } }
+    out = move kept
+}
+
+priv fn prose_text(mut l: Lex, text: str, from: u64, mut out: Vec<syntax.Span>) {
+    let n = text.len()
+    let i = from
+    while i < n {
+        let c = text.byte(i)
+        if c == '\\' && i + 1 < n && text.byte(i + 1) < 128 { i += 2; continue }
+        if c == '`' {
+            let k = i
+            while k < n && text.byte(k) == '`' { k += 1 }
+            let mark: view str = text[i..k]
+            let e = seek(text, k, n, mark)
+            if e < n { add(mut out, i, e + mark.len(), .StringLit); i = e + mark.len() } else { i = k }
+            continue
+        }
+        if has(text, i, "<!--") {
+            let e = seek(text, i, n, "-->")
+            add(mut out, i, std.num.min(e + 3, n), .Comment)
+            if e >= n { l.inside = .Comment; return }
+            i = e + 3
+            continue
+        }
+        if c == '[' {
+            let e = seek(text, i, n, "](")
+            if e < n && seek(text, i + 1, e, "[") == e {
+                let z = seek(text, e, n, ")")
+                add(mut out, i, e + 1, .Constant)
+                add(mut out, e + 1, std.num.min(z + 1, n), .Comment)
+                i = std.num.min(z + 1, n)
+                continue
+            }
+        }
+        if (c == 'h') && (has(text, i, "http://") || has(text, i, "https://")) {
+            let e = i
+            while e < n && !blank(text.byte(e)) && text.byte(e) != ')' && text.byte(e) != '>' && text.byte(e) != '|' { e += 1 }
+            add(mut out, i, e, .Comment)
+            i = e
+            continue
+        }
+        if has(text, i, "**") || has(text, i, "__") {
+            let mark = if c == '*' { "**" } else { "__" }
+            let e = seek(text, i + 2, n, mark)
+            if e < n && e > i + 2 && !blank(text.byte(i + 2)) { add(mut out, i, e + 2, .Type); i = e + 2; continue }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+}
+
+// Names and values, one per line.
+
+priv fn pairs_line(text: str, mut out: Vec<syntax.Span>) {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n && blank(text.byte(i)) { i += 1 }
+    if i >= n { return }
+    let c = text.byte(i)
+    if c == '#' || c == ';' { add(mut out, i, n, .Comment); return }
+    if c == '[' { add(mut out, i, n, .Type); return }
+    let e = seek(text, i, n, "=")
+    if e == n { return }
+    let k = e
+    while k > i && blank(text.byte(k - 1)) { k -= 1 }
+    add(mut out, i, k, .Property)
+    add(mut out, e, e + 1, .Punctuation)
+    let v = e + 1
+    while v < n && blank(text.byte(v)) { v += 1 }
+    // A mark after a space starts a comment; elsewhere it can be part of a colour or a password.
+    let stop = v
+    while stop < n && !((text.byte(stop) == '#' || text.byte(stop) == ';') && stop > v && blank(text.byte(stop - 1))) { stop += 1 }
+    add(mut out, v, stop, .StringLit)
+    add(mut out, stop, n, .Comment)
+}
+
+// Languages of the table.
+
+priv fn listed(list: str, word: str) -> bool {
+    if word.is_empty() { return false }
+    let from: u64 = 0
+    loop {
+        let at = list.find_from(word, from) catch { NotFound {} => return false }
+        let end = at + word.len()
+        if at > 0 && list.byte(at - 1) == ' ' && end < list.len() && list.byte(end) == ' ' { return true }
+        from = at + 1
+    }
+}
+
+priv fn starts_comment(marks: str, text: str, at: u64) -> bool {
+    for m in marks.split(" ") { if has(text, at, m) { return true } }
+    false
+}
+
+priv fn words_line(mut l: Lex, text: str, mut out: Vec<syntax.Span>) {
+    let t = TABLES[l.table.to_u64()]
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        match l.inside {
+            .Comment => {
+                let e = seek(text, i, n, t.close)
+                let stop = std.num.min(e + t.close.len(), n)
+                add(mut out, i, stop, .Comment)
+                if e < n { l.inside = .Nothing }
+                i = stop
+                continue
+            }
+            .Quote(q) => {
+                // 0 stands for a triple quote.
+                let (e, closed) = if q == 0 { let z = seek(text, i, n, "\"\"\""); (std.num.min(z + 3, n), z < n) } else { quoted(text, i, n, q) }
+                add(mut out, i, e, .StringLit)
+                if closed { l.inside = .Nothing }
+                i = e
+                continue
+            }
+            _ => {}
+        }
+        let c = text.byte(i)
+        if blank(c) { i += 1; continue }
+        if has(text, i, t.open) {
+            l.inside = .Comment
+            add(mut out, i, i + t.open.len(), .Comment)
+            i += t.open.len()
+            continue
+        }
+        if starts_comment(t.line, text, i) && !(c == '#' && i > 0 && text.byte(i - 1) == '$') { add(mut out, i, n, .Comment); return }
+        if t.triple && has(text, i, "\"\"\"") {
+            add(mut out, i, i + 3, .StringLit)
+            l.inside = .Quote(0)
+            i += 3
+            continue
+        }
+        let long = has_byte(t.long, c)
+        if long || has_byte(t.quotes, c) {
+            let (e, closed) = quoted(text, i + 1, n, c)
+            // An apostrophe alone is not a text: 'a in Scala, a lifetime, a quote in Lisp.
+            if !closed && !long && c == '\'' { add(mut out, i, i + 1, .Punctuation); i += 1; continue }
+            add(mut out, i, e, .StringLit)
+            if !closed && long { l.inside = .Quote(c) }
+            i = e
+            continue
+        }
+        if digit(c) {
+            let e = number_end(text, i, n)
+            add(mut out, i, e, .Number)
+            i = e
+            continue
+        }
+        if c == '$' && t.dollar {
+            let e = std.num.max(name_end(text, i + 1, n, false), i + 1)
+            let word = text[i..e].clone()
+            add(mut out, i, e, if listed(t.constants, std.text.ascii_lower_str(word)) { .Constant } else { .Variable })
+            i = e
+            continue
+        }
+        if c == ':' && t.symbols && i + 1 < n && letter_byte(text.byte(i + 1)) && (i == 0 || text.byte(i - 1) != ':') {
+            let e = name_end(text, i + 1, n, false)
+            add(mut out, i, e, .Constant)
+            i = e
+            continue
+        }
+        if (c == '@' || c == '#') && i + 1 < n && letter_byte(text.byte(i + 1)) {
+            let e = name_end(text, i + 1, n, false)
+            add(mut out, i, e, .Keyword)
+            i = e
+            continue
+        }
+        if has(text, i, "<?php") { add(mut out, i, i + 5, .Keyword); i += 5; continue }
+        if letter_byte(c) || (c == '.' && i + 1 < n && letter_byte(text.byte(i + 1)) && i == 0) {
+            let e = std.num.max(name_end(text, i + 1, n, false), i + 1)
+            if e < n && text.byte(e) == '?' && listed(t.words, "${text[i..e]}?") { e += 1 }
+            add(mut out, i, e, word_tone(t, text, i, e))
+            i = e
+            continue
+        }
+        if c < 128 { add(mut out, i, i + 1, .Punctuation) }
+        i += 1
+    }
+}
+
+priv fn has_byte(set: str, c: u8) -> bool {
+    for i in 0..set.len() { if set.byte(i) == c { return true } }
+    false
+}
+
+priv fn word_tone(t: Table, text: str, from: u64, to: u64) -> syntax.Tone {
+    let word = if t.loose { std.text.ascii_lower_str(text[from..to].clone()) } else { text[from..to].clone() }
+    let after_dot = from > 0 && text.byte(from - 1) == '.' && !(from > 1 && text.byte(from - 2) == '.')
+    if !after_dot {
+        if listed(t.words, word) { return .Keyword }
+        if listed(t.constants, word) { return .Constant }
+        if listed(t.types, word) { return .Type }
+    }
+    let k = to
+    while k < text.len() && blank(text.byte(k)) { k += 1 }
+    if k < text.len() && text.byte(k) == '(' { return .Function }
+    let c = text.byte(from)
+    if t.capitals && c >= 'A' && c <= 'Z' {
+        let shout = to - from > 1
+        for i in from..to { let b = text.byte(i); if !(b == '_' || digit(b) || (b >= 'A' && b <= 'Z')) { shout = false } }
+        return if shout { .Constant } else { .Type }
+    }
+    if after_dot { .Property } else { .Variable }
+}

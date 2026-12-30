@@ -15,6 +15,10 @@ priv fn shell(a: App, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
     sh.on_change { i => .Resize(i.w, i.h) }
+    if a.term.fd >= 0 { sh.fd(a.term.fd, .TermReady) }
+    if a.term.waiting { sh.every("shell", std.time.millis(15), .TermReady) }
+    // The blinking cursor, and what the terminal puts off for a moment.
+    if a.term.open && a.term.running && a.term.pane.next_tick_deadline_ns(a.term.now) is .Some(at) { sh.at("terminal", at, .TermTimer) }
     if a.needs_timer() { sh.every("disk", std.time.millis(1500), .Disk) }
 }
 
@@ -34,7 +38,7 @@ priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.Wi
     for dir in ["$here/../Resources/fonts", "$here/assets/fonts"] {
         let set = ui.app.FontSet.new()
         let whole = true
-        for f in [(FACE_TEXT, "InterUI-Text.ttf"), (FACE_MEDIUM, "InterUI-Medium.ttf"), (FACE_CODE, "OpenMono-Regular.ttf"), (FACE_ICONS, "OpenMono-Icons.ttf")] {
+        for f in [(FACE_TEXT, "InterUI-Text.ttf"), (FACE_MEDIUM, "InterUI-Medium.ttf"), (FACE_CODE, "OpenMono-Regular.ttf"), (FACE_ICONS, "OpenMono-Icons.ttf"), (FACE_CODE_BOLD, "OpenMono-Bold.ttf")] {
             let path = "$dir/${f.1}"
             if !(std.sys.Fs.exists(path) ?? false) { whole = false }
             set.add(f.0, path)
@@ -44,12 +48,48 @@ priv fn load_fonts(mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.Wi
     false
 }
 
-priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.sync.Channel<str>, queries: std.sync.Channel<Query>, done: std.sync.Channel<Done>, handle: std.sync.Atomic<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.os.Libc } {
+/// The user's own shell, as a login shell: started from the Finder, the application has neither
+/// their PATH nor their language.
+priv fn start_shell(cwd: str, rows: u64, cols: u64) -> ui.terminal.LocalSession needs { pty.PtySys, std.os.Libc, std.sys.Env } fails { std.sys.IoError } {
+    let program = std.sys.Env.var("SHELL") ?? "/bin/zsh"
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let env: Vec<(str, str)> = [("TERM_PROGRAM", "Bloodcode")]
+    if std.sys.Env.var("LANG") is .None { env.push(("LANG", "fr_FR.UTF-8")) }
+    ui.terminal.LocalSession.spawn_with_env(program, ["-l"], if cwd.is_empty() { home } else { cwd }, vt.GridSize.new(rows, cols), env)?
+}
+
+priv fn stop_shell(mut shells: Vec<ui.terminal.LocalSession>) needs { pty.PtySys, std.os.Libc } {
+    if shells.is_empty() { return }
+    let s = shells.pop_linear() catch { NotFound { .. } => return }
+    let _ = s.kill_and_close()
+}
+
+/// How long one turn may listen to a busy shell. The system hands its output over in small pieces:
+/// taking one per picture would slow down everything that writes a lot.
+priv const LISTEN_NS: u64 = 6_000_000
+
+/// Reads what the shell has written. True when it is gone.
+priv fn listen(mut shell: ui.terminal.LocalSession, mut text: std.bytes.Bytes) -> bool needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    loop {
+        let got = shell.poll_read(mut text) catch { std.sys.IoError { .. } => .Eof }
+        if got is .Eof { return true }
+        if std.sys.Clock.now() - start > LISTEN_NS { return false }
+        // Nothing yet: one more moment for a shell that is in the middle of writing.
+        if got is .Pending && (text.is_empty() || !shell.wait_readable(1)) { return false }
+    }
+}
+
+priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.sync.Channel<str>, queries: std.sync.Channel<Query>, draws: std.sync.Channel<Draw>, done: std.sync.Channel<Done>, handle: std.sync.Atomic<u64>) -> u8 needs { ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, pty.PtySys } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_quit_policy(.Ask)
     let a = App.new()
     a.fonts = load_fonts(mut r)
+    // OpenMono is 0.6 em wide.
+    if a.fonts { a.cw = 7.8; term_faces(mut a) }
+    let shells = Vec.new_linear<ui.terminal.LocalSession>()
+    defer std.Vec.drain_with(move shells) { move s => let _ = s.kill_and_close() }
     let watched = ""
     let ime: Option<ui.Rect> = .None
     let ime_known = false
@@ -57,6 +97,7 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
     while r.next(mut a, { a, mut sh => shell(a, mut sh) }, { _, a, mut v => draw(a, mut v) }, { mut a, move msg, mut _cmds => a.update(move msg) }) {
         if !r.is_open(ui.app.MAIN) { return 2 }
         let host = r.window_handle(ui.app.MAIN)
+        a.term.now = std.num.max(a.term.now, r.now_ns())
         handle.store(host, .Release)
         // Answers from the workers.
         loop {
@@ -66,6 +107,12 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
                 .Git(root, info) => { if root != a.tree.root { continue }; .Git(info.clone()) }
                 .Head(path, old) => .Head(path.clone(), old.clone())
                 .Disk => .Disk
+                .Looked(path, look) => .Looked(path.clone(), look.clone())
+                .Drawn { path, page, w, h, rgba } => {
+                    let image = ui.ImageId.none()
+                    if !rgba.is_empty() { let _ = r.with_window(ui.app.MAIN) { mut sh => image = sh.upload_image(rgba.view_of(), w, h) } }
+                    .PageDrawn(path.clone(), page, w, image)
+                }
                 .Names(seq, hits) => .FoundNames(seq, hits.clone())
                 .Lines(seq, hits, whole) => .FoundLines(seq, hits.clone(), whole)
             }
@@ -82,6 +129,42 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
                     .FocusCode => { let _ = r.send(mut a, ui.app.MAIN, .Resize(a.w, a.h)) { mut a, move msg, mut cmds => a.update(move msg); cmds.focus(code_id()) }; .None }
                     .FocusFind => { let _ = r.send(mut a, ui.app.MAIN, .Resize(a.w, a.h)) { mut a, move msg, mut cmds => a.update(move msg); cmds.focus(find_id()) }; .None }
                     .Search { seq, query, fresh } => { let _ = queries.try_send(Query { root: a.tree.root.clone(), seq, text: query.clone(), fresh }); .None }
+                    .LookAt(path) => { let _ = draws.try_send(.Look(path.clone())); .None }
+                    .DrawPage { path, kind, page, w, h } => { let _ = draws.try_send(.Page { path: path.clone(), kind, page, w, h }); .None }
+                    .DropImage(id) => { let _ = r.with_window(ui.app.MAIN) { mut sh => sh.release_image(ui.ImageId { raw: id }) }; .None }
+                    .Reveal(path) => { ui.desktop.reveal_file(path) catch { _ => {} }; .None }
+                    .OpenUrl(url) => { ui.desktop.open_url(url) catch { _ => {} }; .None }
+                    .FocusTerm => { let _ = r.send(mut a, ui.app.MAIN, .Resize(a.w, a.h)) { mut a, move msg, mut cmds => a.update(move msg); cmds.focus(term_id()) }; .None }
+                    .TermClock => .Some(.TermTick(r.now_ns()))
+                    .TermStart { cwd, rows, cols } => try {
+                        shells.push_linear(start_shell(cwd, rows, cols)?)
+                        .Some(.TermStarted(shells[0].wait_handle().as_raw_fd() ?? -1))
+                    } catch { std.sys.IoError { kind, .. } => .Some(.TermFailed("Terminal impossible à ouvrir : ${explain(kind)}")) }
+                    .TermResize { rows, cols } => {
+                        if !shells.is_empty() { shells[0].resize(vt.GridSize.new(rows, cols), .None) catch { std.sys.IoError { .. } => {} } }
+                        .None
+                    }
+                    .TermWrite(bytes) => {
+                        if shells.is_empty() { .None } else {
+                            let _ = shells[0].send(bytes) catch { std.sys.IoError { .. } => 0 }
+                            .Some(.TermWaiting(shells[0].has_pending_tx()))
+                        }
+                    }
+                    .TermRead => {
+                        let text = std.bytes.Bytes.new()
+                        let over = false
+                        if !shells.is_empty() {
+                            if shells[0].has_pending_tx() { let _ = shells[0].flush_tx() catch { std.sys.IoError { .. } => 0 } }
+                            over = listen(mut shells[0], mut text)
+                        }
+                        if !text.is_empty() {
+                            let _ = r.send(mut a, ui.app.MAIN, .TermBytes(text.view_of().to_vec(), r.now_ns())) { mut a, move msg, mut _cmds => a.update(move msg) }
+                        }
+                        if over {
+                            stop_shell(mut shells)
+                            .Some(.TermEnded)
+                        } else { .Some(.TermWaiting(!shells.is_empty() && shells[0].has_pending_tx())) }
+                    }
                     .ReadGit => { let _ = jobs.try_send(.Status(a.tree.root.clone())); .None }
                     .ReadHead(path) => { let _ = jobs.try_send(.HeadOf(path.clone())); .None }
                     .Quit => { r.request_quit(); .None }
@@ -93,7 +176,7 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
         }
         if a.tree.root != watched { watched = a.tree.root.clone(); let _ = roots.try_send(watched.clone()) }
         let _ = r.with_window(ui.app.MAIN) { mut sh =>
-            let _ = sh.set_cursor(if a.over_text && a.ask is .None { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+            let _ = sh.set_cursor(if a.over_text && a.ask is .None && !(a.mode is .Preview) { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
         }
         // Without this, accents and Option characters (`{ [ ] }` on a French keyboard) are not text.
         let want = a.caret_rect()
@@ -111,7 +194,7 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Wake } {
+    provide { ui.WindowHost, ui.desktop.Host.Live, std.sys.Host, std.os.Libc, std.tasks.PoolTasks, Wake, Pictures, pty.PtySys } {
         let args = std.os.args()
         let start: Option<str> = args.get_cloned(0)
         if start is .Some(p) {
@@ -120,25 +203,30 @@ pub fn main() -> u8 {
         let jobs = std.sync.Channel.unbounded<Job>()
         let roots = std.sync.Channel.unbounded<str>()
         let queries = std.sync.Channel.unbounded<Query>()
+        let draws = std.sync.Channel.unbounded<Draw>()
         let done = std.sync.Channel.unbounded<Done>()
         let handle = std.sync.Atomic.new<u64>(0)
         let code: u8 = 0
         scope {
             let git = fork { git_worker(jobs, done, handle) }
             let finder = fork { search_worker(queries, done, handle) }
+            let painter = fork { draw_worker(draws, done, handle) }
             let disk = fork { watch_worker(roots, done, handle) }
-            code = window(move start, jobs, roots, queries, done, handle)
+            code = window(move start, jobs, roots, queries, draws, done, handle)
             handle.store(0, .Release)
             std.sync.Channel.close(jobs)
             std.sync.Channel.close(roots)
             std.sync.Channel.close(queries)
+            std.sync.Channel.close(draws)
             git.join_ok()
+            painter.join_ok()
             finder.join_ok()
             disk.join_ok()
         }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move roots)
         std.sync.Channel.release(move queries)
+        std.sync.Channel.release(move draws)
         std.sync.Channel.release(move done)
         code
     }

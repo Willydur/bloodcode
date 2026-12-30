@@ -1,7 +1,7 @@
 /// Bloodcode: a small native window to read, compare and edit code.
 Package {
     name: "bloodcode"
-    version: "0.1.0"
+    version: "0.2.0"
     toolchain: "0.0.26"
     entry: "bloodcode.main"
     test_caps: [.Process]
@@ -9,6 +9,9 @@ Package {
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "vt", source: .Blood }
         Dep { name: "ui.doc", source: .Blood }
         Dep { name: "motion", source: .Blood }
         Dep { name: "syntax", source: .Blood }
@@ -19,5 +22,21 @@ Package {
         Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
     ]
     // `ui.WindowHost` belongs to the window's thread; the workers only post a wake-up to it.
-    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    // `native` asks the system to draw pictures and documents.
+    ffi: Ffi {
+        symbols: ["blood_ui_post_event", "bloodcode_preview_*"]
+        common: Link { include_dirs: ["native"] }
+        macos: Link {
+            c_sources: ["native/preview_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "ImageIO", "QuickLookThumbnailing"]
+        }
+    }
+    // The terminal package can also reach remote ones over the network; only its local side is used.
+    grants: [
+        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
 }

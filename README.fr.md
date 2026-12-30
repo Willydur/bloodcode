@@ -10,13 +10,14 @@
 
 </div>
 
-![Bloodcode affiche un diff](docs/screenshot.png)
+![Bloodcode avec un fichier et son terminal](docs/screenshot.png)
 
 Parfois, on veut juste regarder un projet, voir ce qui a changé et corriger une ligne. Bloodcode fait ça : pas d'extensions, pas de réglages, pas de compte. L'application pèse quelques mégaoctets et est écrite en [Blood](https://github.com/anomalyco/blood).
 
-- **Lire** le code en couleur.
+- **Lire** le code en couleur, et regarder les images et les PDF.
 - **Comparer** un fichier avec le dernier commit. L'arborescence suit les changements faits par les autres programmes.
 - **Chercher** un fichier ou du texte avec Cmd+P.
+- **Lancer** des commandes dans un petit terminal avec Cmd+J.
 - **Corriger**, avec annulation, et une question avant de perdre quoi que ce soit.
 
 ## Installer

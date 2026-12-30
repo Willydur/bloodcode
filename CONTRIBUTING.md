@@ -6,9 +6,9 @@ Thank you for helping. Issues and pull requests are welcome in English or French
 
 - **Bug:** open an issue with the steps that show it.
 - **Small fix:** send a pull request directly.
-- **New feature:** open an issue first. Bloodcode stays small on purpose, so extensions, a terminal, a debugger or a settings screen will probably be declined.
+- **New feature:** open an issue first. Bloodcode stays small on purpose, so extensions, a debugger or a settings screen will probably be declined.
 
-Good places to begin: colours for more languages (`colors.blood`), file icons (`icons.blood`), an English interface, and Windows and Linux support.
+Good places to begin: colours for more languages (a line in the table of `languages.blood` is often enough), file icons (`icons.blood`), an English interface, and Windows and Linux support.
 
 ## Set up
 
@@ -28,7 +28,9 @@ blood build --dev bloodcode.main -o bloodcode && ./bloodcode .
 | File | Role |
 |---|---|
 | `text.blood` | the text being edited: selection, lines, undo |
-| `colors.blood`, `icons.blood` | syntax colours, file icons |
+| `languages.blood`, `colors.blood`, `icons.blood` | syntax colours, file icons |
+| `terminal.blood` | the terminal panel, on top of Blood's `ui.terminal` |
+| `preview.blood`, `native/` | pictures and documents, drawn by the system |
 | `tree.blood`, `changes.blood`, `files.blood`, `search.blood` | folders, git, reading and saving, search |
 | `app.blood` | what is shown and how it reacts, without a window |
 | `surface.blood`, `theme.blood` | drawing, colours and controls |

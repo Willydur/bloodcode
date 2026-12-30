@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 PATH="$HOME/.blood/bin:$PATH"
-version=0.1.0
+version=$(sed -n 's/^    version: "\(.*\)"/\1/p' package.blood)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 blood build bloodcode.main -o bloodcode
