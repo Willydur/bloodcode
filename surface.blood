@@ -266,7 +266,7 @@ priv fn tool_bar(a: App, mut v: ui.View<Msg>) {
         }
         v.row("path", ui.Box { w: .Hug, align: .Center }) { mut v =>
             let dir = folder_of(a)
-            let room = std.num.max(((a.view_w() - 330.0) / 7.0).to_u64(), 14)
+            let room = std.num.max((a.view_w() - 330.0) / 7.0, 14.0).to_u64()
             if !dir.is_empty() && dir.len() + name.len() <= room { label(mut v, "dir", dir, a.sans(13.0), FAINT) }
             label(mut v, "name", shorten(name, room), a.medium(13.0), TEXT)
         }
@@ -550,28 +550,36 @@ priv fn palette(a: App, mut v: ui.View<Msg>) {
 
 priv fn terminal(a: App, mut v: ui.View<Msg>) {
     if !a.term.open { return }
-    v.col("term", ui.Box { h: .Fixed(a.term.h), style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
-        v.rect("edge", ui.Box { h: .Fixed(0.5), style: v.style(ui.Style { bg: .Some(rgb(EDGE)) }) })
+    v.col("term", ui.Box { w: .Fixed(a.term.w), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(PANEL)), clip_children: true }) }) { mut v =>
         let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } })
-        v.row("bar", ui.Box { h: .Fixed(TERM_BAR - 0.5), align: .Center, gap: 8.0, style: pad }) { mut v =>
-            label(mut v, "t", "Terminal", a.medium(12.0), MUTED)
+        v.row("bar", ui.Box { h: .Fixed(TERM_BAR), align: .Center, gap: 8.0, style: pad }) { mut v =>
+            label(mut v, "t", "Terminal", a.medium(13.0), TEXT)
             v.space()
-            let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESSED)) })
-            v.row("close", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
+            let st = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(HOVER)), pressed_bg: .Some(rgb(PRESSED)) })
+            v.row("close", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
                 v.on_click(.TermToggle)
-                label(mut v, "x", "×", a.sans(15.0), FAINT)
+                label(mut v, "x", "×", a.sans(15.0), MUTED)
             }
             v.describe_click_label("Close the terminal")
         }
-        v.on_input_masked(ui.InputMask.pointer()) { move ev => if ev.kind is .Move && !a.gripping() { .Pass } else { .Send(.TermGrip(move ev)) } }
         v.stack("shell", ui.Box { h: .Fill }) { mut v => ui.terminal.view_pane(a.term.pane, mut v) }
         v.on_input { move ev => if term_passes(ev) { .Pass } else { .Send(.TermInput(move ev)) } }
         v.describe_label("Terminal")
     }
 }
 
+priv fn term_grip_handle(a: App, mut v: ui.View<Msg>) {
+    let x = std.num.max(a.side_w() + a.view_w() - TERM_GRIP / 2.0, 0.0)
+    v.row("term_grip_wrap", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.rect("term_grip", ui.Box { w: .Fixed(TERM_GRIP), h: .Fill })
+        v.on_input_masked(ui.InputMask.pointer()) { move ev =>
+            if ev.kind is .Move && a.term.over_grip && !a.gripping() { .Take } else { .Send(.TermGrip(move ev)) }
+        }
+    }
+}
+
 /// The shell, to give it the keyboard.
-pub fn term_id() -> ui.Id { ui.key("root").child("page").child("shell").child("panel").child("main").child("term").child("shell") }
+pub fn term_id() -> ui.Id { ui.key("root").child("page").child("shell").child("panel").child("term").child("shell") }
 
 priv fn question(a: App, mut v: ui.View<Msg>) {
     let .Some(ask) = a.ask else { return }
@@ -618,18 +626,25 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
                 v.row("panel", ui.Box { h: .Fill, style: panel }) { mut v =>
                     if a.has_tree() { side(a, mut v) }
-                    v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    v.col("main", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
                         if a.shows() { tool_bar(a, mut v); code(a, mut v) } else { home(a, mut v) }
-                        terminal(a, mut v)
                     }
+                    terminal(a, mut v)
                 }
                 // Drawn last, over the panel: its edge and the rules between its parts.
                 v.stack("rules", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 10.0, border_w: 0.5, border: .Some(rgb(EDGE)) }) }) { mut v =>
                     let h = a.side_h() + BAR_H
                     if a.has_tree() { fill(mut v, SIDE_W - 0.5, 0.0, 0.5, h, rgb(EDGE)) }
                     if a.shows() { fill(mut v, a.side_w(), BAR_H - 0.5, a.view_w(), 0.5, rgb(EDGE)) }
+                    if a.term.open {
+                        let x = a.side_w() + a.view_w()
+                        let active = a.term.over_grip || a.gripping()
+                        fill(mut v, x - (if active { 0.75 } else { 0.5 }), 0.0, if active { 1.5 } else { 0.5 }, h, rgb(if active { EDGE_STRONG } else { EDGE }))
+                        fill(mut v, x, TERM_BAR - 0.5, a.term.w, 0.5, rgb(EDGE))
+                    }
                 }
                 v.decorative()
+                if a.term.open { term_grip_handle(a, mut v) }
             }
         }
         v.key(ui.KeyIn.Char { ch: 'j' }, cmd, .TermToggle)

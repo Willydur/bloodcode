@@ -28,7 +28,7 @@ priv fn screen(a: App) -> str {
     out
 }
 
-test "the terminal opens in the project, takes room from the text, and closes with its shell running" {
+test "the terminal opens on the side in the project, takes width from the text, and closes with its shell running" {
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("bloodcode")?
         defer std.r#test.TempDir.close_quiet(move t)
@@ -36,15 +36,16 @@ test "the terminal opens in the project, takes room from the text, and closes wi
         a.update(.Resize(1000.0, 700.0))
         a.update(.OpenPath(t.path().clone()))
         a.fx.clear()
-        let before = a.view_h()
+        let before_w = a.view_w()
+        let before_h = a.view_h()
         a.update(.TermToggle)
         let started = false
-        for f in a.fx { if f is .TermStart { cwd, rows, cols } { started = cwd == t.path() && rows > 5 && cols > 40 } }
-        assert started && a.term.open && a.view_h() < before && a.side_h() == before
+        for f in a.fx { if f is .TermStart { cwd, rows, cols } { started = cwd == t.path() && rows > 20 && cols >= 40 } }
+        assert started && a.term.open && a.view_w() < before_w && a.view_h() == before_h && a.side_h() == before_h
         a.update(.TermStarted(5))
         a.fx.clear()
         a.update(.TermToggle)
-        assert !a.term.open && a.term.running && a.view_h() == before && a.fx.contains(.FocusCode)
+        assert !a.term.open && a.term.running && a.view_w() == before_w && a.view_h() == before_h && a.fx.contains(.FocusCode)
         // Opening it again finds the same shell.
         a.fx.clear()
         a.update(.TermToggle)
@@ -95,8 +96,8 @@ test "what the shell writes is shown, and it cannot fill the clipboard" {
     }
 }
 
-priv fn grip(kind: ui.InputKind, y: f32) -> Msg {
-    .TermGrip(ui.InputEvent { kind: kind.clone(), x: 5.0, y, rect: ui.Rect.new(0.0, 0.0, 700.0, 32.0), mods: ui.Mods {}, time_ns: 0 })
+priv fn grip(kind: ui.InputKind, x: f32) -> Msg {
+    .TermGrip(ui.InputEvent { kind: kind.clone(), x, y: 100.0, rect: ui.Rect.new(0.0, 0.0, TERM_GRIP, 600.0), mods: ui.Mods {}, time_ns: 0 })
 }
 
 test "a new size is announced soon after the last event, not at some past time" {
@@ -109,23 +110,69 @@ test "a new size is announced soon after the last event, not at some past time" 
     }
 }
 
-test "resizing by the bar stays reasonable and tells the shell" {
+test "resizing by the side handle stays reasonable, updates hover state, and tells the shell" {
     provide { std.sys.Host } {
         let a = term_app()
-        let h = a.term.h
-        a.update(grip(.Down { button: .Left, clicks: 1 }, 10.0))
-        a.update(grip(.Move, -40.0))
-        assert a.term.h == h + 50.0
+        let w = a.term.w
+        a.update(grip(.Move, 4.0))
+        assert a.term.over_grip && !a.gripping()
+        a.update(grip(.Leave, -2.0))
+        assert !a.term.over_grip
+        a.update(grip(.Down { button: .Left, clicks: 1 }, 4.0))
+        assert a.gripping() && a.term.over_grip
+        // Dragging left widens the terminal on the right side.
+        a.update(grip(.Move, -46.0))
+        assert a.term.w == w + 50.0
         a.update(grip(.Move, -4000.0))
-        assert a.view_h() >= 100.0
+        assert a.view_w() >= 180.0
         a.update(grip(.Move, 4000.0))
-        assert a.term.h >= 100.0
-        a.update(grip(.Up { button: .Left }, 0.0))
-        assert a.fx.contains(.FocusTerm)
+        assert a.term.w >= 180.0
+        a.update(grip(.Up { button: .Left }, 4000.0))
+        assert !a.gripping() && !a.term.over_grip && a.fx.contains(.FocusTerm)
         a.fx.clear()
         a.update(.TermTick(9_000_000_000))
         let told = false
         for f in a.fx { if f is .TermResize { .. } { told = true } }
         assert told
+    }
+}
+
+test "the side terminal lays out beside the editor with a reachable grip and caret" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bloodcode")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let path = std.path.join(t.path(), "a.txt")
+        std.sys.write_text(path, "bonjour\n")?
+        let a = App.new()
+        a.update(.Resize(1000.0, 700.0))
+        a.update(.OpenPath(t.path().clone()))
+        a.update(.OpenPath(path))
+        a.update(.TermToggle)
+        a.update(.TermStarted(5))
+        a.update(term_event(.Focus, ui.Mods {}))
+        let w = ui.Scene.open<Msg>(128, 1000.0, 700.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(a, mut shell, ui.OutlineText {}, draw)
+        let .Some(code_r) = w.rect_of(code_id()) else { assert false; return }
+        let .Some(term_r) = w.rect_of(term_id()) else { assert false; return }
+        let grip_id = ui.key("root").child("page").child("shell").child("term_grip_wrap").child("term_grip")
+        let .Some(grip_r) = w.rect_of(grip_id) else { assert false; return }
+        // The terminal sits to the right of the code, full height, with the grip straddling the border.
+        assert term_r.x >= code_r.x + code_r.w - 1.0
+        assert term_r.y == code_r.y && term_r.h == code_r.h
+        assert grip_r.x < term_r.x && grip_r.x + grip_r.w > term_r.x
+        // Clicking the code area is not blocked by the grip wrapper.
+        let mask = ui.InputMask.pointer()
+        let code_hit = w.pick_input_below(code_r.x + 20.0, code_r.y + 20.0, std.u64.MAX, mask)
+        assert code_hit is .Some(h) && h.1 == code_r
+        // Clicking the border hits the resize grip.
+        let grip_hit = w.pick_input_below(term_r.x, term_r.y + 20.0, std.u64.MAX, mask)
+        assert grip_hit is .Some(h) && h.1 == grip_r
+        // Clicking the terminal shell hits the terminal.
+        let term_hit = w.pick_input_below(term_r.x + 40.0, term_r.y + 20.0, std.u64.MAX, mask)
+        assert term_hit is .Some(h) && h.1 == term_r
+        // The IME caret sits inside the right-side terminal.
+        let .Some(caret) = a.caret_rect() else { assert false; return }
+        assert caret.x >= term_r.x && caret.y >= term_r.y
     }
 }

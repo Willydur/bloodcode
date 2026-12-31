@@ -176,7 +176,14 @@ priv fn window(move start: Option<str>, jobs: std.sync.Channel<Job>, roots: std.
         }
         if a.tree.root != watched { watched = a.tree.root.clone(); let _ = roots.try_send(watched.clone()) }
         let _ = r.with_window(ui.app.MAIN) { mut sh =>
-            let _ = sh.set_cursor(if a.over_text && a.ask is .None && !(a.mode is .Preview) { ui.PointerCursor.Text } else { ui.PointerCursor.Default })
+            let cursor = if a.ask is .None && !a.find.open && a.term.open && (a.term.over_grip || a.gripping()) {
+                ui.PointerCursor.ResizeEW
+            } else if a.over_text && a.ask is .None && !a.find.open && !(a.mode is .Preview) {
+                ui.PointerCursor.Text
+            } else {
+                ui.PointerCursor.Default
+            }
+            let _ = sh.set_cursor(cursor)
         }
         // Without this, accents and Option characters (`{ [ ] }` on a French keyboard) are not text.
         let want = a.caret_rect()

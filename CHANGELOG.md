@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- The terminal opens on the right side of the window instead of the bottom, and can be resized by dragging its vertical border
+
 ## 0.2.1
 
 - The interface and the documents are in English

@@ -1,7 +1,7 @@
 /// Bloodcode: a small native window to read, compare and edit code.
 Package {
     name: "bloodcode"
-    version: "0.2.1"
+    version: "0.2.2"
     toolchain: "0.0.26"
     entry: "bloodcode.main"
     test_caps: [.Process]

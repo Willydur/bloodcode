@@ -1,23 +1,26 @@
-/// The terminal at the bottom of the window. `ui.terminal` understands what the shell writes and
+/// The terminal on the side of the window. `ui.terminal` understands what the shell writes and
 /// draws it; this file decides when it is open, what the keys mean and what it may ask for.
 namespace bloodcode
 
-pub const TERM_BAR: f32 = 32.0
-priv const TERM_MIN: f32 = 100.0
+pub const TERM_BAR: f32 = BAR_H
+pub const TERM_GRIP: f32 = 8.0
+priv const TERM_MIN: f32 = 180.0
+priv const MAIN_MIN: f32 = 180.0
 
 pub struct Term {
     pub open: bool = false
-    /// Height on screen, bar included.
-    pub h: f32 = 240.0
+    /// Width on screen.
+    pub w: f32 = 360.0
     /// A shell is running, even when the panel is closed.
     pub running: bool = false
     /// The shell's descriptor, or -1.
     pub fd: i32 = -1
     pub focused: bool = false
     pub waiting: bool = false
+    pub over_grip: bool = false
     pub pane: ui.terminal.PaneState
     /// The size the pane was last given.
-    priv w: f32 = 0.0
+    priv drawn_w: f32 = 0.0
     priv drawn_h: f32 = 0.0
     priv cw: f32 = 0.0
     priv held: Option<f32> = .None
@@ -49,8 +52,11 @@ pub fn Term.new() -> Term {
     Term { pane: move pane }
 }
 
-/// Height the terminal takes from the text.
-pub fn App.term_h(a: App) -> f32 { if a.term.open { a.term.h } else { 0.0 } }
+/// Width the terminal takes from the text.
+pub fn App.term_w(a: App) -> f32 { if a.term.open { a.term.w } else { 0.0 } }
+
+/// Height of the shell pane below its header bar.
+pub fn App.term_shell_h(a: App) -> f32 { std.num.max(a.h - TITLE_H - INSET - TERM_BAR, LINE_H) }
 
 /// Uses the bundled typefaces in the terminal too.
 pub fn term_faces(mut a: App) {
@@ -63,11 +69,14 @@ pub fn term_faces(mut a: App) {
 /// Gives the pane its size and character width when they change.
 pub fn settle_term(mut a: App) {
     if !a.term.open { return }
-    a.term.h = std.num.max(std.num.min(a.term.h, a.side_h() - 100.0), TERM_MIN)
-    let w = a.view_w()
-    let h = a.term.h - TERM_BAR
-    if w == a.term.w && h == a.term.drawn_h && a.cw == a.term.cw { return }
-    a.term.w = w
+    let room = a.main_room()
+    let hi = std.num.max(room - MAIN_MIN, std.num.min(TERM_MIN, room))
+    let lo = std.num.min(TERM_MIN, hi)
+    a.term.w = std.num.clamp(a.term.w, lo, hi)
+    let w = a.term.w
+    let h = a.term_shell_h()
+    if w == a.term.drawn_w && h == a.term.drawn_h && a.cw == a.term.cw { return }
+    a.term.drawn_w = w
     a.term.drawn_h = h
     if a.cw != a.term.cw {
         a.term.cw = a.cw
@@ -80,14 +89,14 @@ pub fn settle_term(mut a: App) {
 
 /// Rows and columns that fit now.
 priv fn term_grid(a: App) -> (u64, u64) {
-    let g = a.term.pane.metrics.grid_for(a.view_w(), a.term.h - TERM_BAR)
+    let g = a.term.pane.metrics.grid_for(a.term.w, a.term_shell_h())
     (g.rows, g.cols)
 }
 
 pub fn term_toggle(mut a: App) {
     a.find.open = false
     a.term.open = !a.term.open
-    if !a.term.open { a.term.focused = false; a.fx.push(.FocusCode); return }
+    if !a.term.open { a.term.focused = false; term_release(mut a); a.fx.push(.FocusCode); return }
     settle_term(mut a)
     if !a.term.running {
         a.term.running = true
@@ -101,11 +110,11 @@ pub fn term_toggle(mut a: App) {
 
 /// The shell is gone: `exit`, Ctrl+D, or a failure. The next opening starts another.
 pub fn term_ended(mut a: App) {
-    let h = a.term.h
+    let w = a.term.w
     let was_open = a.term.open
     let bold = a.term.pane.bold_face
     a.term = Term.new()
-    a.term.h = h
+    a.term.w = w
     if bold == FACE_CODE_BOLD { term_faces(mut a) }
     if was_open { a.fx.push(.FocusCode) }
 }
@@ -241,22 +250,34 @@ pub fn term_input(mut a: App, ev: ui.InputEvent) {
 
 priv fn vt_button(b: ui.Button) -> vt.MouseButton { match b { .Left => .Left, .Right => .Right, .Middle => .Middle } }
 
-/// The bar moves with the edge it drags, so each move is measured from where it was taken.
+/// Drops any active resize drag or hover state.
+pub fn term_release(mut a: App) {
+    a.term.over_grip = false
+    a.term.held = .None
+}
+
+/// The handle moves with the edge it drags, so each move is measured from where it was taken.
 pub fn term_grip(mut a: App, ev: ui.InputEvent) {
     a.term.now = std.num.max(ev.time_ns, a.term.now)
+    let inside = ev.x >= 0.0 && ev.x <= ev.rect.w && ev.y >= 0.0 && ev.y <= ev.rect.h
     match ev.kind {
-        .Down { button: .Left, .. } => a.term.held = .Some(ev.y)
-        .Move => { if a.term.held is .Some(y) { a.term.h += y - ev.y } }
+        .Down { button: .Left, .. } => { a.term.over_grip = true; a.term.held = .Some(ev.x) }
+        .Move => {
+            a.term.over_grip = inside
+            if a.term.held is .Some(x) { a.term.w += x - ev.x }
+        }
+        .Leave => a.term.over_grip = false
         .Up { .. } | .Cancel => {
             // The press took the keyboard; the shell gets it back.
             if a.term.held is .Some(_) && a.term.open { a.fx.push(.FocusTerm) }
             a.term.held = .None
+            a.term.over_grip = inside && !(ev.kind is .Cancel)
         }
         _ => {}
     }
 }
 
-/// Whether the bar is being dragged.
+/// Whether the resize handle is being dragged.
 pub fn App.gripping(a: App) -> bool { a.term.held is .Some(_) }
 
 /// Where the shell's cursor is in the window.
@@ -264,7 +285,7 @@ pub fn App.term_caret(a: App) -> Option<ui.Rect> {
     let m = a.term.pane.metrics
     let (row, col): (u64, u64) = match a.term.pane.snap.cursor { .Visible { row, col, .. } => (row, col), _ => (0, 0) }
     .Some(ui.Rect.new(
-        INSET + a.side_w() + m.pad_x + col.to_f32() * m.cell_w
-        a.h - INSET - a.term.h + TERM_BAR + m.pad_y + row.to_f32() * m.cell_h, m.cell_w, m.cell_h
+        INSET + a.side_w() + a.view_w() + m.pad_x + col.to_f32() * m.cell_w
+        TITLE_H + TERM_BAR + m.pad_y + row.to_f32() * m.cell_h, m.cell_w, m.cell_h
     ))
 }

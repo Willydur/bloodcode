@@ -48,7 +48,7 @@ pub enum Msg {
     /// Opens or closes the terminal.
     TermToggle
     TermInput(ui.InputEvent)
-    /// The bar above the terminal, dragged to resize it.
+    /// The edge beside the terminal, dragged to resize it.
     TermGrip(ui.InputEvent)
     /// The shell started; its descriptor wakes the window when it writes.
     TermStarted(i32)
@@ -205,11 +205,13 @@ pub fn App.dirty(a: App) -> bool {
 /// The folder's watcher does not see a file outside it: that one is looked at now and then.
 pub fn App.needs_timer(a: App) -> bool { a.shows() && !(a.has_tree() && a.file.path.starts_with("${a.tree.root}/")) }
 
-pub fn App.view_h(a: App) -> f32 { std.num.max(a.side_h() - a.term_h(), LINE_H) }
-/// Height of the file list, which the terminal does not shorten.
+pub fn App.view_h(a: App) -> f32 { a.side_h() }
+/// Height of the file list and editor area.
 pub fn App.side_h(a: App) -> f32 { std.num.max(a.h - TITLE_H - BAR_H - INSET, LINE_H) }
+/// Width of the panel available to the editor and the terminal together.
+pub fn App.main_room(a: App) -> f32 { std.num.max(a.w - INSET * 2.0 - a.side_w(), 1.0) }
 /// Width of the text area, line numbers included.
-pub fn App.view_w(a: App) -> f32 { std.num.max(a.w - INSET * 2.0 - a.side_w(), 1.0) }
+pub fn App.view_w(a: App) -> f32 { std.num.max(a.main_room() - a.term_w(), 1.0) }
 pub fn App.side_w(a: App) -> f32 { if a.has_tree() { SIDE_W } else { 0.0 } }
 
 pub fn App.row_count(a: App) -> u64 {
@@ -787,9 +789,9 @@ pub fn App.update(mut a: App, move msg: Msg) needs { std.sys.Fs } {
         .Reveal => { if a.shows() { a.fx.push(.Reveal(a.file.path.clone())) } }
         .TermToggle => { if a.ask is .None { term_toggle(mut a) } }
         .TermInput(ev) => { if a.ask is .None && !a.find.open { term_input(mut a, ev) } else if ev.kind is .Blur { a.term.focused = false } }
-        .TermGrip(ev) => term_grip(mut a, ev)
+        .TermGrip(ev) => { if a.ask is .None && !a.find.open { term_grip(mut a, ev) } else { term_release(mut a) } }
         .TermStarted(fd) => a.term.fd = fd
-        .TermFailed(why) => { a.term.open = false; a.term.running = false; a.notice = why.clone(); a.fx.push(.FocusCode) }
+        .TermFailed(why) => { a.term.open = false; a.term.running = false; term_release(mut a); a.notice = why.clone(); a.fx.push(.FocusCode) }
         .TermReady => a.fx.push(.TermRead)
         .TermTimer => a.fx.push(.TermClock)
         .TermBytes(bytes, now) => term_bytes(mut a, bytes, now)

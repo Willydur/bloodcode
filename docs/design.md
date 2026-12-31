@@ -17,7 +17,7 @@ Full editors are heavy when all you want is to look at a project, see what chang
 - **Code:** line numbers, colours, no automatic line wrapping.
 - **Diff:** the text on screen, saved or not, against the last commit. It is read-only: editing happens in the code.
 - **Search:** Cmd+P looks in file names and in their text, without the files git ignores.
-- **Terminal:** one, at the bottom, running the user's own shell in the project. Closing the panel leaves the shell running; quitting stops it. What a program prints can neither fill the clipboard nor open links.
+- **Terminal:** one, on the side, running the user's own shell in the project. Closing the panel leaves the shell running; quitting stops it. What a program prints can neither fill the clipboard nor open links.
 - **Previews:** images, SVG and PDF files drawn by macOS in the background. Only the pages near the screen are kept. For other formats, the system's thumbnail when there is one.
 - **Look:** one dark theme, after OpenCode's web interface.
 
